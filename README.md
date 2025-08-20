@@ -3,6 +3,14 @@
 ## **Table of Contents**
 [Project Background](https://github.com/taneishagstamps/DIABETIC-READMISSION-ANALYSIS/blob/main/README.md#table-of-contents)
 
+[Executive Summary]
+
+[Insights Deep Dive]
+
+[Recommendations]
+
+[Clarifying Questions, Assumptions, and Caveats]
+
 
 ## Project Background
 
