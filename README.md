@@ -9,7 +9,7 @@
 
 [Recommendations](https://github.com/taneishagstamps/DIABETIC-READMISSION-ANALYSIS/blob/main/README.md#recommendations)
 
-[Clarifying Questions, Assumptions, and Caveats]
+[Clarifying Questions, Assumptions, and Caveats](https://github.com/taneishagstamps/DIABETIC-READMISSION-ANALYSIS/blob/main/README.md#clarifying-questions-assumptions-and-caveats)
 
 
 ## Project Background
