@@ -5,7 +5,7 @@
 
 [Executive Summary](https://github.com/taneishagstamps/DIABETIC-READMISSION-ANALYSIS/blob/main/README.md#executive-summary)
 
-[Insights Deep Dive]
+[Insights Deep Dive](https://github.com/taneishagstamps/DIABETIC-READMISSION-ANALYSIS/blob/main/README.md#insights-deep-dive)
 
 [Recommendations]
 
