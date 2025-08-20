@@ -12,7 +12,7 @@
 [Clarifying Questions, Assumptions, and Caveats](https://github.com/taneishagstamps/DIABETIC-READMISSION-ANALYSIS/blob/main/README.md#clarifying-questions-assumptions-and-caveats)
 
 
-## Project Background
+## Project Background and Overview
 
 GlycoHealth Partners, a value-based care company focused on chronic disease management, works with health systems to reduce avoidable hospitalizations and improve outcomes for patients with diabetes. I’m partnering with our CEO and VP of Partnerships, who are preparing for a pitch to the executive leadership of a large Texas health system (CEO, CFO, and Chief Medical Officer).
 
