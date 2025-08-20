@@ -7,7 +7,7 @@
 
 [Insights Deep Dive](https://github.com/taneishagstamps/DIABETIC-READMISSION-ANALYSIS/blob/main/README.md#insights-deep-dive)
 
-[Recommendations]
+[Recommendations](https://github.com/taneishagstamps/DIABETIC-READMISSION-ANALYSIS/blob/main/README.md#recommendations)
 
 [Clarifying Questions, Assumptions, and Caveats]
 
