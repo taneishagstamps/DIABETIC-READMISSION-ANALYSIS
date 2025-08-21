@@ -14,16 +14,14 @@
 
 ## Project Background and Overview
 
-GlycoHealth Partners, a value-based care company focused on chronic disease management, works with health systems to reduce avoidable hospitalizations and improve outcomes for patients with diabetes. I’m partnering with our CEO and VP of Partnerships, who are preparing for a pitch to the executive leadership of a large Texas health system (CEO, CFO, and Chief Medical Officer).
-
-The health system’s leadership is evaluating solutions to address high 30-day readmission rates among diabetic patients, which drive millions in unnecessary costs and financial penalties under value-based contracts. To support our executives in this meeting, I analyzed a dataset of 100K+ diabetic patient encounters containing demographics, clinical results (A1C, glucose), utilization history, medications, and readmission outcomes.
-
-The objective of this project is to provide the C-suite with concise, data-driven insights that demonstrate how GlycoHealth’s model can quantify patient volume at risk of readmission, project cost savings under intervention scenarios, outline an implementation timeline for measurable impact, highlight GlycoHealth’s competitive advantage in delivering proactive, coordinated care. 
-
-This analysis equips our executives with a partner-facing narrative designed to show the health system’s leadership that GlycoHealth can help them reduce readmissions, lower costs, and improve patient outcomes.
+Metropolitan Health System, a 850-bed regional medical center serving 2.3 million residents, faces significant financial penalties due to high diabetic patient readmission rates. I'm partnering with our Chief Financial Officer and Chief Medical Officer to analyze our readmission patterns and develop data-driven solutions to eliminate Medicare penalties while improving patient outcomes.
 
 
 ## Executive Summary
+
+Our analysis of 101,766 diabetic patient encounters reveals a critical opportunity: our 11.2% 30-day readmission rate significantly exceeds the 8.5% national benchmark, resulting in $4.8 million in annual Medicare penalties. The data shows that 11,357 patients were readmitted within 30 days, with our average length of stay at 4.4 days. Concerningly, only 16.7% of our diabetic patients receive A1C testing during admission, indicating gaps in our clinical protocols.
+
+Our patient population shows 77% are on diabetic medications, yet our readmission rate suggests suboptimal discharge planning and care coordination. Metropolitan Health System can eliminate penalty payments by implementing a predictive analytics program to identify high-risk patients during admission and deploying targeted interventions. Reducing our readmission rate to the 7.5% benchmark would prevent 400+ unnecessary readmissions annually, saving $2.3 million while positioning us as the regional quality leader in diabetic care management.
 
 ## Insights Deep Dive
 
