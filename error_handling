@@ -1,0 +1,290 @@
+-- ========================================================================================================
+-- SECTION 13: ENTERPRISE ERROR HANDLING FRAMEWORK
+-- ========================================================================================================
+-- Production-ready error handling for robust data pipeline execution
+
+-- ========================================
+-- ERROR LOGGING TABLE SETUP
+-- ========================================
+
+-- Create error logging table for production monitoring
+CREATE TABLE diabetic_analysis_error_log (
+    error_id INT IDENTITY(1,1) PRIMARY KEY,
+    error_timestamp DATETIME2 DEFAULT GETDATE(),
+    procedure_name VARCHAR(100),
+    error_message NVARCHAR(MAX),
+    error_severity INT,
+    error_state INT,
+    affected_rows INT DEFAULT 0,
+    user_name VARCHAR(100) DEFAULT USER_NAME(),
+    session_id INT DEFAULT @@SPID
+);
+
+-- ========================================
+-- WRAPPED DATA TRANSFORMATION PROCEDURES
+-- ========================================
+
+-- Procedure 1: Safe Data Staging with Error Handling
+CREATE OR ALTER PROCEDURE usp_CreateDiabeticStaging
+AS
+BEGIN
+    SET NOCOUNT ON;
+    
+    BEGIN TRY
+        -- Drop existing staging table if exists
+        IF OBJECT_ID('diabetic_staging', 'U') IS NOT NULL
+            DROP TABLE diabetic_staging;
+        
+        -- Create staging table safely
+        SELECT *
+        INTO diabetic_staging
+        FROM diabetic_readmissions;
+        
+        -- Validate data load
+        DECLARE @RowCount INT = @@ROWCOUNT;
+        
+        IF @RowCount = 0
+        BEGIN
+            RAISERROR('No data loaded into staging table', 16, 1);
+        END
+        
+        PRINT 'SUCCESS: Staging table created with ' + CAST(@RowCount AS VARCHAR(20)) + ' records';
+        
+    END TRY
+    BEGIN CATCH
+        -- Log error details
+        INSERT INTO diabetic_analysis_error_log (procedure_name, error_message, error_severity, error_state)
+        VALUES ('usp_CreateDiabeticStaging', ERROR_MESSAGE(), ERROR_SEVERITY(), ERROR_STATE());
+        
+        -- Re-throw error for calling application
+        THROW;
+    END CATCH
+END;
+
+-- Procedure 2: Safe Feature Engineering with Validation
+CREATE OR ALTER PROCEDURE usp_CreateMedicationFeatures
+AS
+BEGIN
+    SET NOCOUNT ON;
+    
+    BEGIN TRY
+        -- Validate staging table exists
+        IF OBJECT_ID('diabetic_staging', 'U') IS NULL
+        BEGIN
+            RAISERROR('Staging table diabetic_staging does not exist', 16, 1);
+        END
+        
+        -- Add medication feature columns with error handling
+        BEGIN TRANSACTION;
+        
+        -- Add columns if they don't exist
+        IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('diabetic_staging') AND name = 'med_change_flag')
+        BEGIN
+            ALTER TABLE diabetic_staging ADD med_change_flag BIT;
+        END
+        
+        IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('diabetic_staging') AND name = 'insulin_change_flag')
+        BEGIN
+            ALTER TABLE diabetic_staging ADD insulin_change_flag BIT;
+        END
+        
+        IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('diabetic_staging') AND name = 'any_updown_flag')
+        BEGIN
+            ALTER TABLE diabetic_staging ADD any_updown_flag BIT;
+        END
+        
+        IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('diabetic_staging') AND name = 'num_meds_changed')
+        BEGIN
+            ALTER TABLE diabetic_staging ADD num_meds_changed INT;
+        END
+        
+        -- Update medication flags safely
+        UPDATE diabetic_staging 
+        SET med_change_flag = CASE 
+            WHEN change = 'Ch' THEN 1   
+            WHEN change = 'No' THEN 0    
+            ELSE 0                       
+        END;
+        
+        UPDATE diabetic_staging 
+        SET insulin_change_flag = CASE 
+            WHEN insulin IN ('Up', 'Down') THEN 1 
+            ELSE 0 
+        END;
+        
+        -- Validate updates completed successfully
+        DECLARE @UpdatedRows INT = @@ROWCOUNT;
+        
+        COMMIT TRANSACTION;
+        
+        PRINT 'SUCCESS: Medication features created for ' + CAST(@UpdatedRows AS VARCHAR(20)) + ' records';
+        
+    END TRY
+    BEGIN CATCH
+        -- Rollback transaction on error
+        IF @@TRANCOUNT > 0
+            ROLLBACK TRANSACTION;
+        
+        -- Log error with context
+        INSERT INTO diabetic_analysis_error_log (procedure_name, error_message, error_severity, error_state)
+        VALUES ('usp_CreateMedicationFeatures', ERROR_MESSAGE(), ERROR_SEVERITY(), ERROR_STATE());
+        
+        THROW;
+    END CATCH
+END;
+
+-- Procedure 3: Safe Clinical Categorization with Data Validation
+CREATE OR ALTER PROCEDURE usp_CreateClinicalCategories
+AS
+BEGIN
+    SET NOCOUNT ON;
+    
+    BEGIN TRY
+        -- Validate prerequisite data
+        DECLARE @TotalRecords INT = (SELECT COUNT(*) FROM diabetic_staging);
+        DECLARE @NullDiag1 INT = (SELECT COUNT(*) FROM diabetic_staging WHERE diag_1 IS NULL);
+        
+        IF @TotalRecords = 0
+        BEGIN
+            RAISERROR('No records found in staging table for clinical categorization', 16, 1);
+        END
+        
+        BEGIN TRANSACTION;
+        
+        -- Add diagnosis category columns safely
+        IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('diabetic_staging') AND name = 'diag_1_category')
+        BEGIN
+            ALTER TABLE diabetic_staging ADD diag_1_category VARCHAR(50);
+        END
+        
+        -- Update primary diagnosis categories with comprehensive error handling
+        UPDATE diabetic_staging 
+        SET diag_1_category = 
+            CASE 
+                WHEN diag_1 LIKE '250%' THEN 'Diabetes'
+                WHEN diag_1 BETWEEN '390' AND '459' 
+                     OR diag_1 IN ('414', '410', '427', '434', '435', '440', '433', '415', '426', '411') 
+                     THEN 'Cardiovascular'
+                WHEN diag_1 BETWEEN '460' AND '519' 
+                     OR diag_1 IN ('486', '491', '518', '507', '493') 
+                     THEN 'Respiratory'
+                WHEN diag_1 BETWEEN '580' AND '629' 
+                     OR diag_1 IN ('584', '599', '585', '586', '593', '595') 
+                     THEN 'Genitourinary'
+                WHEN diag_1 IN ('Unknown', '?') OR diag_1 IS NULL THEN 'Unknown'
+                ELSE 'Other'
+            END;
+        
+        -- Validate categorization results
+        DECLARE @CategorizedCount INT = (SELECT COUNT(*) FROM diabetic_staging WHERE diag_1_category IS NOT NULL);
+        
+        IF @CategorizedCount <> @TotalRecords
+        BEGIN
+            RAISERROR('Diagnosis categorization incomplete - expected %d, got %d', 16, 1, @TotalRecords, @CategorizedCount);
+        END
+        
+        COMMIT TRANSACTION;
+        
+        PRINT 'SUCCESS: Clinical categories created for ' + CAST(@CategorizedCount AS VARCHAR(20)) + ' records';
+        PRINT 'INFO: ' + CAST(@NullDiag1 AS VARCHAR(20)) + ' records had null primary diagnosis';
+        
+    END TRY
+    BEGIN CATCH
+        IF @@TRANCOUNT > 0
+            ROLLBACK TRANSACTION;
+        
+        INSERT INTO diabetic_analysis_error_log (procedure_name, error_message, error_severity, error_state, affected_rows)
+        VALUES ('usp_CreateClinicalCategories', ERROR_MESSAGE(), ERROR_SEVERITY(), ERROR_STATE(), @TotalRecords);
+        
+        THROW;
+    END CATCH
+END;
+
+-- ========================================
+-- SAFE ANALYSIS EXECUTION WRAPPER
+-- ========================================
+
+-- Master procedure to run entire analysis safely
+CREATE OR ALTER PROCEDURE usp_ExecuteDiabeticAnalysis
+AS
+BEGIN
+    SET NOCOUNT ON;
+    
+    DECLARE @StartTime DATETIME2 = GETDATE();
+    DECLARE @StepName VARCHAR(100);
+    
+    BEGIN TRY
+        PRINT '========================================';
+        PRINT 'DIABETIC READMISSION ANALYSIS STARTING';
+        PRINT '========================================';
+        
+        -- Step 1: Create staging data
+        SET @StepName = 'Creating Staging Table';
+        PRINT @StepName + '...';
+        EXEC usp_CreateDiabeticStaging;
+        
+        -- Step 2: Create medication features  
+        SET @StepName = 'Creating Medication Features';
+        PRINT @StepName + '...';
+        EXEC usp_CreateMedicationFeatures;
+        
+        -- Step 3: Create clinical categories
+        SET @StepName = 'Creating Clinical Categories';
+        PRINT @StepName + '...';
+        EXEC usp_CreateClinicalCategories;
+        
+        -- Final validation
+        DECLARE @FinalCount INT = (SELECT COUNT(*) FROM diabetic_staging);
+        DECLARE @ReadmissionCount INT = (SELECT COUNT(*) FROM diabetic_staging WHERE readmitted_30_day = 1);
+        
+        PRINT '========================================';
+        PRINT 'ANALYSIS COMPLETED SUCCESSFULLY';
+        PRINT 'Total Records: ' + CAST(@FinalCount AS VARCHAR(20));
+        PRINT '30-Day Readmissions: ' + CAST(@ReadmissionCount AS VARCHAR(20));
+        PRINT 'Execution Time: ' + CAST(DATEDIFF(SECOND, @StartTime, GETDATE()) AS VARCHAR(20)) + ' seconds';
+        PRINT '========================================';
+        
+    END TRY
+    BEGIN CATCH
+        PRINT '========================================';
+        PRINT 'ERROR IN STEP: ' + @StepName;
+        PRINT 'ERROR MESSAGE: ' + ERROR_MESSAGE();
+        PRINT 'ERROR SEVERITY: ' + CAST(ERROR_SEVERITY() AS VARCHAR(10));
+        PRINT '========================================';
+        
+        -- Log master error
+        INSERT INTO diabetic_analysis_error_log (procedure_name, error_message, error_severity, error_state)
+        VALUES ('usp_ExecuteDiabeticAnalysis', 'Failed at step: ' + @StepName + ' - ' + ERROR_MESSAGE(), ERROR_SEVERITY(), ERROR_STATE());
+        
+        THROW;
+    END CATCH
+END;
+
+-- ========================================
+-- ERROR MONITORING QUERIES
+-- ========================================
+
+-- Query to check recent errors (for production monitoring)
+/*
+SELECT TOP 10
+    error_timestamp,
+    procedure_name,
+    error_message,
+    error_severity,
+    user_name
+FROM diabetic_analysis_error_log
+ORDER BY error_timestamp DESC;
+*/
+
+-- Query to get error summary by procedure
+/*  
+SELECT 
+    procedure_name,
+    COUNT(*) as error_count,
+    MAX(error_timestamp) as last_error,
+    STRING_AGG(CAST(error_message AS NVARCHAR(MAX)), '; ') as recent_errors
+FROM diabetic_analysis_error_log
+WHERE error_timestamp >= DATEADD(DAY, -7, GETDATE())
+GROUP BY procedure_name
+ORDER BY error_count DESC;
+*/
