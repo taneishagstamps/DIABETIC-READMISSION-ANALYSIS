@@ -1,0 +1,109 @@
+-- ========================================================================================================
+-- SECTION 12: PERFORMANCE OPTIMIZATION RECOMMENDATIONS
+-- ========================================================================================================
+-- Production-ready indexing strategy for enterprise deployment
+
+-- ========================================
+-- PRIMARY INDEXES FOR CORE ANALYSIS
+-- ========================================
+
+-- Index 1: Readmission Analysis Primary Key
+-- Supports: All readmission rate calculations and WHERE clauses
+CREATE INDEX IX_diabetic_staging_readmitted_30day 
+ON diabetic_staging(readmitted_30_day)
+INCLUDE (encounter_id, patient_nbr);
+
+-- Index 2: Demographic Analysis Support  
+-- Supports: Age group analysis and cohort identification
+CREATE INDEX IX_diabetic_staging_age_a1c_payer
+ON diabetic_staging(age, A1C_category, payer_category)
+INCLUDE (readmitted_30_day);
+
+-- Index 3: Clinical Risk Stratification
+-- Supports: Comorbidity analysis and risk modeling
+CREATE INDEX IX_diabetic_staging_comorbidity_flags
+ON diabetic_staging(comorbidity_count, has_cardiovascular, has_respiratory)
+INCLUDE (readmitted_30_day, encounter_id);
+
+-- Index 4: Medication Analysis Support
+-- Supports: Medication change impact queries
+CREATE INDEX IX_diabetic_staging_medication_flags
+ON diabetic_staging(med_change_flag, insulin_change_flag, any_updown_flag)
+INCLUDE (readmitted_30_day);
+
+-- Index 5: Diagnosis Category Analysis
+-- Supports: ICD-9 categorization queries
+CREATE INDEX IX_diabetic_staging_diagnosis_categories
+ON diabetic_staging(diag_1_category, has_diabetes_primary)
+INCLUDE (readmitted_30_day, encounter_id);
+
+-- ========================================
+-- FOREIGN KEY INDEXES FOR JOIN PERFORMANCE
+-- ========================================
+
+-- Index 6: Admission Type Lookup Performance
+CREATE INDEX IX_diabetic_staging_admission_type
+ON diabetic_staging(admission_type_id)
+INCLUDE (readmitted_30_day);
+
+-- Index 7: Discharge Disposition Lookup Performance  
+CREATE INDEX IX_diabetic_staging_discharge_disposition
+ON diabetic_staging(discharge_disposition_id)
+INCLUDE (readmitted_30_day);
+
+-- Index 8: Admission Source Lookup Performance
+CREATE INDEX IX_diabetic_staging_admission_source
+ON diabetic_staging(admission_source_id)
+INCLUDE (readmitted_30_day);
+
+-- ========================================
+-- PERFORMANCE IMPACT ANALYSIS
+-- ========================================
+
+-- Query Performance Estimation (Run after index creation)
+-- This helps validate indexing effectiveness
+
+-- Test Query 1: Verify age group analysis performance
+SET STATISTICS IO ON;
+SELECT ds.age, COUNT(*), SUM(CAST(ds.readmitted_30_day AS INT))
+FROM diabetic_staging ds
+GROUP BY ds.age;
+SET STATISTICS IO OFF;
+
+-- Test Query 2: Verify complex CTE performance  
+SET STATISTICS IO ON;
+WITH high_risk_cohorts AS (
+    SELECT ds.age, ds.A1C_category, ds.payer_category, COUNT(*) as encounters
+    FROM diabetic_staging ds
+    GROUP BY ds.age, ds.A1C_category, ds.payer_category
+    HAVING COUNT(*) >= 100
+)
+SELECT COUNT(*) FROM high_risk_cohorts;
+SET STATISTICS IO OFF;
+
+-- ========================================
+-- INDEX MAINTENANCE RECOMMENDATIONS  
+-- ========================================
+
+-- Monthly index maintenance script (for production deployment)
+/*
+-- Rebuild indexes monthly during maintenance window
+ALTER INDEX IX_diabetic_staging_readmitted_30day ON diabetic_staging REBUILD;
+ALTER INDEX IX_diabetic_staging_age_a1c_payer ON diabetic_staging REBUILD;
+ALTER INDEX IX_diabetic_staging_comorbidity_flags ON diabetic_staging REBUILD;
+
+-- Update statistics weekly
+UPDATE STATISTICS diabetic_staging;
+*/
+
+-- ========================================
+-- QUERY OPTIMIZATION TIPS
+-- ========================================
+/*
+PRODUCTION DEPLOYMENT NOTES:
+1. Monitor query execution plans for table scans
+2. Consider partitioning by encounter_id for very large datasets (>1M rows)
+3. Implement columnstore indexes for analytical workloads if using SQL Server 2016+
+4. Use query hints sparingly - let optimizer choose best path
+5. Consider read-only secondary for reporting queries
+*/
