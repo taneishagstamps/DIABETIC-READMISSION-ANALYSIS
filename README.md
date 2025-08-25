@@ -27,7 +27,7 @@ By targeting the top 15 patient segments identified through this analysis, River
 
 ## Insights Deep Dive
 
-# A1C Testing Gaps
+### A1C Testing Gaps
 
 - 83% of patients lacked an A1C test, and this group showed the highest 30-day readmission rate (11.4%).
 
