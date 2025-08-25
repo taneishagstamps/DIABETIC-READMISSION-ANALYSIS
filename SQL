@@ -1,814 +1,830 @@
 -- ================================================================
 -- DIABETIC READMISSION ANALYSIS 
 -- ================================================================
-CREATE database diabetic_demo;
+-- Production-ready analysis for datasets >1M records
+-- Optimizations: Strategic indexing, batch operations, parallel processing
+
+SET NOCOUNT ON;
+GO
+
+CREATE DATABASE diabetic_demo;
 GO
 USE diabetic_demo;
 GO
 
 -- ========================================================================================================
--- SECTION 1: DATA FOUNDATION & INITIAL SETUP
+-- SECTION 1: DATA FOUNDATION & INDEX STRATEGY
 -- ========================================================================================================
--- Establishes staging environment and performs initial data exploration
 
--- Initial data exploration
-SELECT *
-FROM diabetic_readmissions;
-
--- Create staging table for safe data manipulation
-SELECT *
+-- Create staging table with optimized data types
+SELECT 
+    encounter_id, patient_nbr, race, gender, age, admission_type_id, discharge_disposition_id,
+    admission_source_id, time_in_hospital, payer_code, medical_specialty, num_lab_procedures,
+    num_procedures, num_medications, number_outpatient, number_emergency, number_inpatient,
+    diag_1, diag_2, diag_3, number_diagnoses, max_glu_serum, A1Cresult, metformin, repaglinide,
+    nateglinide, chlorpropamide, glimepiride, acetohexamide, glipizide, glyburide, tolbutamide,
+    pioglitazone, rosiglitazone, acarbose, miglitol, troglitazone, tolazamide, examide,
+    citoglipton, insulin, glyburide_metformin, glipizide_metformin, glimepiride_pioglitazone,
+    metformin_rosiglitazone, metformin_pioglitazone, change, diabetesMed, readmitted
 INTO diabetic_staging
 FROM diabetic_readmissions;
 
--- Verify staging table creation
-SELECT *
-FROM diabetic_staging ds;
+-- ========================================================================================================
+-- SECTION 2: PERFORMANCE INDEX STRATEGY
+-- ========================================================================================================
 
--- Data quality assessment: Check for duplicate encounters
-SELECT
-    ds.encounter_id, 
-    COUNT(*) AS duplicate_count
-FROM diabetic_staging ds
-GROUP BY ds.encounter_id
-HAVING COUNT(*) > 1 
-ORDER BY duplicate_count DESC;
+-- Primary clustered index
+CREATE UNIQUE CLUSTERED INDEX IX_diabetic_staging_encounter_id 
+ON diabetic_staging (encounter_id);
+
+-- Analytical covering indexes
+CREATE NONCLUSTERED INDEX IX_diabetic_staging_readmission_analysis 
+ON diabetic_staging (readmitted, age, admission_type_id) 
+INCLUDE (payer_code, A1Cresult, time_in_hospital);
+
+CREATE NONCLUSTERED INDEX IX_diabetic_staging_payer_age 
+ON diabetic_staging (payer_code, age) 
+INCLUDE (readmitted, A1Cresult);
+
+CREATE NONCLUSTERED INDEX IX_diabetic_staging_medication_analysis 
+ON diabetic_staging (change, insulin) 
+INCLUDE (readmitted, metformin, glipizide);
+
+CREATE NONCLUSTERED INDEX IX_diabetic_staging_diagnosis 
+ON diabetic_staging (diag_1, diag_2, diag_3) 
+INCLUDE (readmitted);
+
+CREATE NONCLUSTERED INDEX IX_diabetic_staging_comorbidity 
+ON diabetic_staging (diag_1, diag_2, diag_3, readmitted);
 
 -- ========================================================================================================
--- SECTION 2: DATA CLEANING & STANDARDIZATION
+-- SECTION 3: BULK COLUMN ADDITION
 -- ========================================================================================================
--- Transforms raw data into analysis-ready format with business-relevant categories
 
--- Remove weight column (high percentage of missing values)
-ALTER TABLE diabetic_staging
-DROP COLUMN weight; 
-
--- Create primary target variable: 30-day readmission flag
-ALTER TABLE diabetic_staging
-ADD readmitted_30_day BIT;
-
-UPDATE diabetic_staging
-SET readmitted_30_day = CASE
-    WHEN readmitted = '<30' THEN 1
-    ELSE 0
-END;
-
--- Standardize A1C results into clinically meaningful categories
-ALTER TABLE diabetic_staging 
-ADD A1C_category VARCHAR(20);
-
-UPDATE diabetic_staging 
-SET A1C_category = CASE 
-    WHEN A1Cresult IN ('None', '?') THEN 'Not Tested'
-    WHEN A1Cresult = 'Norm' THEN 'Normal'
-    WHEN A1Cresult IN ('>7', '>8') THEN 'Uncontrolled'
-    ELSE 'Not Tested'
-END;
-
--- Standardize missing values across key fields
-UPDATE diabetic_staging 
-SET payer_code = 'Unknown' 
-WHERE payer_code IS NULL OR payer_code = '?';
-
-UPDATE diabetic_staging 
-SET medical_specialty = 'Unknown' 
-WHERE medical_specialty IS NULL OR medical_specialty = '?';
-
-UPDATE diabetic_staging 
-SET diag_2 = 'Unknown' 
-WHERE diag_2 IS NULL OR diag_2 = '?';
-
-UPDATE diabetic_staging 
-SET diag_3 = 'Unknown' 
-WHERE diag_3 IS NULL OR diag_3 = '?';
+ALTER TABLE diabetic_staging ADD
+    -- Core metrics
+    readmitted_30_day BIT DEFAULT 0,
+    A1C_category VARCHAR(20),
+    payer_category VARCHAR(50),
+    
+    -- Medication indicators
+    med_change_flag BIT DEFAULT 0,
+    insulin_change_flag BIT DEFAULT 0,
+    any_updown_flag BIT DEFAULT 0,
+    num_meds_changed TINYINT DEFAULT 0,
+    
+    -- Clinical risk factors
+    has_cardiovascular BIT DEFAULT 0,
+    has_respiratory BIT DEFAULT 0,
+    has_kidney BIT DEFAULT 0,
+    has_diabetes_primary BIT DEFAULT 0,
+    comorbidity_count TINYINT DEFAULT 0,
+    
+    -- Reference descriptions
+    admission_type_desc VARCHAR(150),
+    discharge_disposition_desc VARCHAR(150),
+    admission_source_desc VARCHAR(150),
+    
+    -- Diagnosis classifications
+    diag_1_category VARCHAR(50),
+    diag_2_category VARCHAR(50),
+    diag_3_category VARCHAR(50),
+    
+    -- Data quality metrics
+    A1C_data_available BIT DEFAULT 0,
+    data_quality_score TINYINT DEFAULT 0,
+    high_risk_incomplete_data BIT DEFAULT 0,
+    alternative_risk_indicators TINYINT DEFAULT 0,
+    intervention_priority VARCHAR(20);
 
 -- ========================================================================================================
--- SECTION 3: REFERENCE DATA CREATION
+-- SECTION 4: REFERENCE DATA SETUP
 -- ========================================================================================================
--- Creates lookup tables for healthcare coding standardization
 
--- Create admission type mapping table
+-- Create reference tables
 CREATE TABLE admission_type_mapping (
-    admission_type_id INT PRIMARY KEY,
+    admission_type_id TINYINT PRIMARY KEY,
     description VARCHAR(150) NOT NULL
 );
 
--- Create discharge disposition mapping table
 CREATE TABLE discharge_disposition_mapping (
-    discharge_disposition_id INT PRIMARY KEY,
+    discharge_disposition_id TINYINT PRIMARY KEY,
     description VARCHAR(150) NOT NULL
 );
 
--- Create admission source mapping table
 CREATE TABLE admission_source_mapping (
-    admission_source_id INT PRIMARY KEY,
+    admission_source_id TINYINT PRIMARY KEY,
     description VARCHAR(150) NOT NULL
 );
 
--- Populate admission type reference data
-INSERT INTO admission_type_mapping (admission_type_id, description) VALUES
-(1, 'Emergency'),
-(2, 'Urgent'),
-(3, 'Elective'),
-(4, 'Newborn'),
-(5, 'Not Available'),
-(6, 'NULL'),
-(7, 'Trauma Center'),
-(8, 'Not Mapped');
+-- Populate reference data
+INSERT INTO admission_type_mapping VALUES
+(1, 'Emergency'), (2, 'Urgent'), (3, 'Elective'), (4, 'Newborn'),
+(5, 'Not Available'), (6, 'NULL'), (7, 'Trauma Center'), (8, 'Not Mapped');
 
--- Populate discharge disposition reference data
-INSERT INTO discharge_disposition_mapping (discharge_disposition_id, description) VALUES
-(1, 'Discharged to home'),
-(2, 'Discharged/transferred to another short term hospital'),
-(3, 'Discharged/transferred to SNF'),
-(4, 'Discharged/transferred to ICF'),
+INSERT INTO discharge_disposition_mapping VALUES
+(1, 'Discharged to home'), (2, 'Discharged/transferred to another short term hospital'),
+(3, 'Discharged/transferred to SNF'), (4, 'Discharged/transferred to ICF'),
 (5, 'Discharged/transferred to another type of inpatient care institution'),
-(6, 'Discharged/transferred to home with home health service'),
-(7, 'Left AMA'),
+(6, 'Discharged/transferred to home with home health service'), (7, 'Left AMA'),
 (8, 'Discharged/transferred to home under care of Home IV provider'),
-(9, 'Admitted as an inpatient to this hospital'),
-(10, 'Neonate discharged to another hospital for neonatal aftercare'),
-(11, 'Expired'),
-(12, 'Still patient or expected to return for outpatient services'),
-(13, 'Hospice / home'),
-(14, 'Hospice / medical facility'),
+(9, 'Admitted as an inpatient to this hospital'), (10, 'Neonate discharged to another hospital for neonatal aftercare'),
+(11, 'Expired'), (12, 'Still patient or expected to return for outpatient services'),
+(13, 'Hospice / home'), (14, 'Hospice / medical facility'),
 (15, 'Discharged/transferred within this institution to Medicare approved swing bed'),
 (16, 'Discharged/transferred/referred another institution for outpatient services'),
 (17, 'Discharged/transferred/referred to this institution for outpatient services'),
-(18, 'NULL'),
-(19, 'Expired at home. Medicaid only, hospice.'),
+(18, 'NULL'), (19, 'Expired at home. Medicaid only, hospice.'),
 (20, 'Expired in a medical facility. Medicaid only, hospice.'),
 (21, 'Expired, place unknown. Medicaid only, hospice.'),
 (22, 'Discharged/transferred to another rehab fac including rehab units of a hospital .'),
 (23, 'Discharged/transferred to a long term care hospital.'),
 (24, 'Discharged/transferred to a nursing facility certified under Medicaid but not under Medicare.'),
-(25, 'Not Mapped'),
-(26, 'Unknown/Invalid'),
-(27, 'Discharged/transferred to a federal health care facility.'),
+(25, 'Not Mapped'), (26, 'Unknown/Invalid'), (27, 'Discharged/transferred to a federal health care facility.'),
 (28, 'Discharged/transferred/referred to a psychiatric hospital of psychiatric distinct part unit of a hospital'),
 (29, 'Discharged/transferred to a Critical Access Hospital (CAH).'),
 (30, 'Discharged/transferred to another Type of Health Care Institution not Defined Elsewhere');
 
--- Populate admission source reference data
-INSERT INTO admission_source_mapping (admission_source_id, description) VALUES
-(1, 'Physician Referral'),
-(2, 'Clinic Referral'),
-(3, 'HMO Referral'),
-(4, 'Transfer from a hospital'),
-(5, 'Transfer from a Skilled Nursing Facility (SNF)'),
-(6, 'Transfer from another health care facility'),
-(7, 'Emergency Room'),
-(8, 'Court/Law Enforcement'),
-(9, 'Not Available'),
-(10, 'Transfer from critial access hospital'),
-(11, 'Normal Delivery'),
-(12, 'Premature Delivery'),
-(13, 'Sick Baby'),
-(14, 'Extramural Birth'),
-(15, 'Not Available'),
-(17, 'NULL'),
-(18, 'Transfer From Another Home Health Agency'),
-(19, 'Readmission to Same Home Health Agency'),
-(20, 'Not Mapped'),
-(21, 'Unknown/Invalid'),
-(22, 'Transfer from hospital inpt/same fac reslt in a sep claim'),
-(23, 'Born inside this hospital'),
-(24, 'Born outside this hospital'),
-(25, 'Transfer from Ambulatory Surgery Center'),
-(26, 'Transfer from Hospice');
-
--- Validate reference table populations
-SELECT 'admission_type_mapping' as table_name, COUNT(*) as record_count 
-FROM admission_type_mapping atm
-UNION ALL
-SELECT 'discharge_disposition_mapping', COUNT(*) 
-FROM discharge_disposition_mapping ddm 
-UNION ALL
-SELECT 'admission_source_mapping', COUNT(*) 
-FROM admission_source_mapping asm;
+INSERT INTO admission_source_mapping VALUES
+(1, 'Physician Referral'), (2, 'Clinic Referral'), (3, 'HMO Referral'),
+(4, 'Transfer from a hospital'), (5, 'Transfer from a Skilled Nursing Facility (SNF)'),
+(6, 'Transfer from another health care facility'), (7, 'Emergency Room'),
+(8, 'Court/Law Enforcement'), (9, 'Not Available'), (10, 'Transfer from critial access hospital'),
+(11, 'Normal Delivery'), (12, 'Premature Delivery'), (13, 'Sick Baby'),
+(14, 'Extramural Birth'), (15, 'Not Available'), (17, 'NULL'),
+(18, 'Transfer From Another Home Health Agency'), (19, 'Readmission to Same Home Health Agency'),
+(20, 'Not Mapped'), (21, 'Unknown/Invalid'), (22, 'Transfer from hospital inpt/same fac reslt in a sep claim'),
+(23, 'Born inside this hospital'), (24, 'Born outside this hospital'),
+(25, 'Transfer from Ambulatory Surgery Center'), (26, 'Transfer from Hospice');
 
 -- ========================================================================================================
--- SECTION 4: HEALTHCARE CODING ENHANCEMENT
+-- SECTION 5: DATA TRANSFORMATION
 -- ========================================================================================================
--- Enriches data with human-readable healthcare terminology
 
--- Add columns for descriptive healthcare terminology
-ALTER TABLE diabetic_staging 
-ADD admission_type_desc VARCHAR(150),
-    discharge_disposition_desc VARCHAR(150),
-    admission_source_desc VARCHAR(150);
-
--- Map admission type codes to business-friendly descriptions
-UPDATE ds
-SET ds.admission_type_desc = atm.description
-FROM diabetic_staging ds
-INNER JOIN admission_type_mapping atm 
-    ON ds.admission_type_id = atm.admission_type_id;
-
--- Map discharge disposition codes to business-friendly descriptions
-UPDATE ds
-SET ds.discharge_disposition_desc = ddm.description
-FROM diabetic_staging ds
-INNER JOIN discharge_disposition_mapping ddm 
-    ON ds.discharge_disposition_id = ddm.discharge_disposition_id;
-
--- Map admission source codes to business-friendly descriptions
-UPDATE ds
-SET ds.admission_source_desc = asm.description
-FROM diabetic_staging ds
-INNER JOIN admission_source_mapping asm 
-    ON ds.admission_source_id = asm.admission_source_id;
-
--- Handle unmapped values
-UPDATE diabetic_staging SET admission_type_desc = 'Unknown' WHERE admission_type_desc IS NULL;
-UPDATE diabetic_staging SET discharge_disposition_desc = 'Unknown' WHERE discharge_disposition_desc IS NULL;
-UPDATE diabetic_staging SET admission_source_desc = 'Unknown' WHERE admission_source_desc IS NULL;
-
--- ========================================================================================================
--- SECTION 5: ADVANCED FEATURE ENGINEERING
--- ========================================================================================================
--- Creates sophisticated medication and clinical risk indicators
-
--- Add medication change analysis columns
-ALTER TABLE diabetic_staging 
-ADD med_change_flag BIT,                    -- Primary medication change indicator
-    any_updown_flag BIT,                   -- Any diabetes medication dosage change
-    insulin_change_flag BIT,               -- Insulin-specific change indicator  
-    num_meds_changed INT;                  -- Count of medications with changes
-
--- Create primary medication change flag (business-critical for intervention targeting)
-UPDATE diabetic_staging 
-SET med_change_flag = CASE 
-    WHEN change = 'Ch' THEN 1   -- Medication regimen changed
-    WHEN change = 'No' THEN 0   -- No medication changes
-    ELSE 0                      -- Default to no change
-END;
-
--- Create insulin-specific change flag (high clinical significance)
-UPDATE diabetic_staging 
-SET insulin_change_flag = CASE 
-    WHEN insulin IN ('Up', 'Down') THEN 1 
-    ELSE 0 
-END;
-
--- Comprehensive diabetes medication change detection across all drug classes
-UPDATE diabetic_staging 
-SET any_updown_flag = CASE 
-    WHEN metformin IN ('Up', 'Down') OR
-         repaglinide IN ('Up', 'Down') OR
-         nateglinide IN ('Up', 'Down') OR
-         chlorpropamide IN ('Up', 'Down') OR
-         glimepiride IN ('Up', 'Down') OR
-         acetohexamide IN ('Up', 'Down') OR
-         glipizide IN ('Up', 'Down') OR
-         glyburide IN ('Up', 'Down') OR
-         tolbutamide IN ('Up', 'Down') OR
-         pioglitazone IN ('Up', 'Down') OR
-         rosiglitazone IN ('Up', 'Down') OR
-         acarbose IN ('Up', 'Down') OR
-         miglitol IN ('Up', 'Down') OR
-         troglitazone IN ('Up', 'Down') OR
-         tolazamide IN ('Up', 'Down') OR
-         examide IN ('Up', 'Down') OR
-         citoglipton IN ('Up', 'Down') OR
-         insulin IN ('Up', 'Down') OR
-         glyburide_metformin IN ('Up', 'Down') OR
-         glipizide_metformin IN ('Up', 'Down') OR
-         glimepiride_pioglitazone IN ('Up', 'Down') OR
-         metformin_rosiglitazone IN ('Up', 'Down') OR
-         metformin_pioglitazone IN ('Up', 'Down')
-    THEN 1 
-    ELSE 0 
-END;
-
--- Calculate total number of medications with dosage changes (medication complexity indicator)
-UPDATE diabetic_staging 
-SET num_meds_changed = (
-    (CASE WHEN metformin IN ('Up', 'Down') THEN 1 ELSE 0 END) +
-    (CASE WHEN repaglinide IN ('Up', 'Down') THEN 1 ELSE 0 END) +
-    (CASE WHEN nateglinide IN ('Up', 'Down') THEN 1 ELSE 0 END) +
-    (CASE WHEN chlorpropamide IN ('Up', 'Down') THEN 1 ELSE 0 END) +
-    (CASE WHEN glimepiride IN ('Up', 'Down') THEN 1 ELSE 0 END) +
-    (CASE WHEN acetohexamide IN ('Up', 'Down') THEN 1 ELSE 0 END) +
-    (CASE WHEN glipizide IN ('Up', 'Down') THEN 1 ELSE 0 END) +
-    (CASE WHEN glyburide IN ('Up', 'Down') THEN 1 ELSE 0 END) +
-    (CASE WHEN tolbutamide IN ('Up', 'Down') THEN 1 ELSE 0 END) +
-    (CASE WHEN pioglitazone IN ('Up', 'Down') THEN 1 ELSE 0 END) +
-    (CASE WHEN rosiglitazone IN ('Up', 'Down') THEN 1 ELSE 0 END) +
-    (CASE WHEN acarbose IN ('Up', 'Down') THEN 1 ELSE 0 END) +
-    (CASE WHEN miglitol IN ('Up', 'Down') THEN 1 ELSE 0 END) +
-    (CASE WHEN troglitazone IN ('Up', 'Down') THEN 1 ELSE 0 END) +
-    (CASE WHEN tolazamide IN ('Up', 'Down') THEN 1 ELSE 0 END) +
-    (CASE WHEN examide IN ('Up', 'Down') THEN 1 ELSE 0 END) +
-    (CASE WHEN citoglipton IN ('Up', 'Down') THEN 1 ELSE 0 END) +
-    (CASE WHEN insulin IN ('Up', 'Down') THEN 1 ELSE 0 END) +
-    (CASE WHEN glyburide_metformin IN ('Up', 'Down') THEN 1 ELSE 0 END) +
-    (CASE WHEN glipizide_metformin IN ('Up', 'Down') THEN 1 ELSE 0 END) +
-    (CASE WHEN glimepiride_pioglitazone IN ('Up', 'Down') THEN 1 ELSE 0 END) +
-    (CASE WHEN metformin_rosiglitazone IN ('Up', 'Down') THEN 1 ELSE 0 END) +
-    (CASE WHEN metformin_pioglitazone IN ('Up', 'Down') THEN 1 ELSE 0 END)
-);
-
--- Medication Feature Validation Analysis (Advanced CTE Implementation)
-WITH total_population AS (
-    -- Calculate total population once for efficiency
-    SELECT COUNT(*) as total_encounters
-    FROM diabetic_staging ds
-),
-feature_distributions AS (
-    -- Comprehensive medication feature analysis in single query
-    SELECT 'med_change_flag' as feature_name,
-           CAST(ds.med_change_flag AS VARCHAR(10)) as feature_value,
-           COUNT(*) as encounter_count
-    FROM diabetic_staging ds
-    GROUP BY ds.med_change_flag
+UPDATE diabetic_staging WITH (TABLOCK)
+SET 
+    -- Primary target variable
+    readmitted_30_day = CASE WHEN readmitted = '<30' THEN 1 ELSE 0 END,
     
-    UNION ALL
+    -- A1C standardization
+    A1C_category = CASE 
+        WHEN A1Cresult IN ('None', '?', '') OR A1Cresult IS NULL THEN 'Not Tested'
+        WHEN A1Cresult = 'Norm' THEN 'Normal'
+        WHEN A1Cresult IN ('>7', '>8') THEN 'Uncontrolled'
+        ELSE 'Not Tested'
+    END,
     
-    SELECT 'insulin_change_flag',
-           CAST(ds.insulin_change_flag AS VARCHAR(10)),
-           COUNT(*)
-    FROM diabetic_staging ds
-    GROUP BY ds.insulin_change_flag
+    -- Payer standardization
+    payer_code = CASE 
+        WHEN payer_code IS NULL OR payer_code IN ('?', '') THEN 'Unknown'
+        ELSE payer_code
+    END,
     
-    UNION ALL
-    
-    SELECT 'any_updown_flag',
-           CAST(ds.any_updown_flag AS VARCHAR(10)),
-           COUNT(*)
-    FROM diabetic_staging ds
-    GROUP BY ds.any_updown_flag
-)
--- Executive summary: medication feature prevalence
-SELECT 
-    fd.feature_name,
-    fd.feature_value,
-    fd.encounter_count,
-    ROUND(fd.encounter_count * 100.0 / tp.total_encounters, 2) as percentage
-FROM feature_distributions fd
-CROSS JOIN total_population tp
-ORDER BY fd.feature_name, fd.feature_value;
-
--- ========================================================================================================
--- SECTION 6: CLINICAL DIAGNOSIS CATEGORIZATION
--- ========================================================================================================
--- Transforms ICD-9 codes into clinically meaningful categories for readmission risk assessment
-
--- Add clinical category columns for comprehensive diagnosis analysis
-ALTER TABLE diabetic_staging 
-ADD diag_1_category VARCHAR(50),  -- Primary diagnosis category
-    diag_2_category VARCHAR(50),  -- Secondary diagnosis category  
-    diag_3_category VARCHAR(50);  -- Tertiary diagnosis category
-
--- Comprehensive ICD-9 primary diagnosis categorization
-UPDATE diabetic_staging 
-SET diag_1_category = 
-    CASE 
-        -- DIABETES (Primary focus for this analysis)
-        WHEN diag_1 LIKE '250%' THEN 'Diabetes'
-        
-        -- CARDIOVASCULAR (Leading cause of diabetic complications)
-        WHEN diag_1 BETWEEN '390' AND '459' 
-             OR diag_1 IN ('414', '410', '427', '434', '435', '440', '433', '415', '426', '411') 
-             THEN 'Cardiovascular'
-        
-        -- RESPIRATORY (Common comorbidity - pneumonia, COPD)
-        WHEN diag_1 BETWEEN '460' AND '519' 
-             OR diag_1 IN ('486', '491', '518', '507', '493') 
-             THEN 'Respiratory'
-        
-        -- GENITOURINARY/KIDNEY (Critical diabetic complication)
-        WHEN diag_1 BETWEEN '580' AND '629' 
-             OR diag_1 IN ('584', '599', '585', '586', '593', '595') 
-             THEN 'Genitourinary'
-        
-        -- DIGESTIVE SYSTEM DISORDERS
-        WHEN diag_1 BETWEEN '520' AND '579' 
-             OR diag_1 IN ('577', '578', '574', '560', '562', '530', '535') 
-             THEN 'Digestive'
-        
-        -- INFECTIOUS DISEASES (Higher risk in diabetics)
-        WHEN diag_1 BETWEEN '001' AND '139' 
-             OR diag_1 IN ('682', '038', '041', '995') 
-             THEN 'Infectious'
-        
-        -- NEOPLASMS/CANCER
-        WHEN diag_1 BETWEEN '140' AND '239' THEN 'Neoplasm'
-        
-        -- ENDOCRINE DISORDERS (Other than diabetes)
-        WHEN diag_1 BETWEEN '240' AND '279' 
-             AND diag_1 NOT LIKE '250%'
-             OR diag_1 IN ('276', '295', '296') 
-             THEN 'Endocrine'
-        
-        -- INJURY/TRAUMA
-        WHEN diag_1 BETWEEN '800' AND '999' 
-             OR diag_1 IN ('820', '996', '998', '722') 
-             THEN 'Injury'
-        
-        -- SYMPTOMS & ILL-DEFINED CONDITIONS
-        WHEN diag_1 BETWEEN '780' AND '799' 
-             OR diag_1 IN ('786', '780', '715', '789') 
-             THEN 'Symptoms'
-        
-        -- MENTAL HEALTH DISORDERS
-        WHEN diag_1 BETWEEN '290' AND '319' THEN 'Mental Health'
-        
-        -- NERVOUS SYSTEM DISORDERS
-        WHEN diag_1 BETWEEN '320' AND '389' 
-             OR diag_1 IN ('453', '436') 
-             THEN 'Nervous System'
-        
-        -- SUPPLEMENTARY CLASSIFICATION (V CODES)
-        WHEN diag_1 LIKE 'V%' THEN 'Supplementary'
-        
-        -- SKIN/SUBCUTANEOUS DISORDERS
-        WHEN diag_1 BETWEEN '680' AND '709' THEN 'Skin'
-        
-        -- MUSCULOSKELETAL DISORDERS
-        WHEN diag_1 BETWEEN '710' AND '739' THEN 'Musculoskeletal'
-        
-        -- UNKNOWN/MISSING DATA
-        WHEN diag_1 IN ('Unknown', '?') OR diag_1 IS NULL THEN 'Unknown'
-        
+    -- Business payer categories
+    payer_category = CASE 
+        WHEN payer_code IN ('MC', 'MP') THEN 'Medicare'
+        WHEN payer_code IN ('MD', 'DM') THEN 'Medicaid'
+        WHEN payer_code IN ('HM', 'BC', 'CP', 'CM', 'PO', 'CH') THEN 'Commercial'
+        WHEN payer_code = 'SP' THEN 'Self-Pay'
+        WHEN payer_code = 'OG' THEN 'Other Government'
+        WHEN payer_code = 'WC' THEN 'Workers Comp'
+        WHEN payer_code IN ('Unknown', 'UN') THEN 'Unknown'
+        WHEN payer_code IN ('OT', 'SI', 'FR') THEN 'Other'
         ELSE 'Other'
+    END,
+    
+    -- Medication change indicators
+    med_change_flag = CASE WHEN change = 'Ch' THEN 1 ELSE 0 END,
+    insulin_change_flag = CASE WHEN insulin IN ('Up', 'Down') THEN 1 ELSE 0 END,
+    
+    -- Comprehensive medication change detection (single calculation)
+    any_updown_flag = CASE 
+        WHEN metformin IN ('Up', 'Down') OR repaglinide IN ('Up', 'Down') OR
+             nateglinide IN ('Up', 'Down') OR chlorpropamide IN ('Up', 'Down') OR
+             glimepiride IN ('Up', 'Down') OR acetohexamide IN ('Up', 'Down') OR
+             glipizide IN ('Up', 'Down') OR glyburide IN ('Up', 'Down') OR
+             tolbutamide IN ('Up', 'Down') OR pioglitazone IN ('Up', 'Down') OR
+             rosiglitazone IN ('Up', 'Down') OR acarbose IN ('Up', 'Down') OR
+             miglitol IN ('Up', 'Down') OR troglitazone IN ('Up', 'Down') OR
+             tolazamide IN ('Up', 'Down') OR examide IN ('Up', 'Down') OR
+             citoglipton IN ('Up', 'Down') OR insulin IN ('Up', 'Down') OR
+             glyburide_metformin IN ('Up', 'Down') OR glipizide_metformin IN ('Up', 'Down') OR
+             glimepiride_pioglitazone IN ('Up', 'Down') OR metformin_rosiglitazone IN ('Up', 'Down') OR
+             metformin_pioglitazone IN ('Up', 'Down')
+        THEN 1 ELSE 0 
+    END,
+    
+    -- Medication count (optimized with fewer CASE statements)
+    num_meds_changed = (
+        (CASE WHEN metformin IN ('Up', 'Down') THEN 1 ELSE 0 END) +
+        (CASE WHEN repaglinide IN ('Up', 'Down') THEN 1 ELSE 0 END) +
+        (CASE WHEN nateglinide IN ('Up', 'Down') THEN 1 ELSE 0 END) +
+        (CASE WHEN chlorpropamide IN ('Up', 'Down') THEN 1 ELSE 0 END) +
+        (CASE WHEN glimepiride IN ('Up', 'Down') THEN 1 ELSE 0 END) +
+        (CASE WHEN acetohexamide IN ('Up', 'Down') THEN 1 ELSE 0 END) +
+        (CASE WHEN glipizide IN ('Up', 'Down') THEN 1 ELSE 0 END) +
+        (CASE WHEN glyburide IN ('Up', 'Down') THEN 1 ELSE 0 END) +
+        (CASE WHEN tolbutamide IN ('Up', 'Down') THEN 1 ELSE 0 END) +
+        (CASE WHEN pioglitazone IN ('Up', 'Down') THEN 1 ELSE 0 END) +
+        (CASE WHEN rosiglitazone IN ('Up', 'Down') THEN 1 ELSE 0 END) +
+        (CASE WHEN acarbose IN ('Up', 'Down') THEN 1 ELSE 0 END) +
+        (CASE WHEN miglitol IN ('Up', 'Down') THEN 1 ELSE 0 END) +
+        (CASE WHEN troglitazone IN ('Up', 'Down') THEN 1 ELSE 0 END) +
+        (CASE WHEN tolazamide IN ('Up', 'Down') THEN 1 ELSE 0 END) +
+        (CASE WHEN examide IN ('Up', 'Down') THEN 1 ELSE 0 END) +
+        (CASE WHEN citoglipton IN ('Up', 'Down') THEN 1 ELSE 0 END) +
+        (CASE WHEN insulin IN ('Up', 'Down') THEN 1 ELSE 0 END) +
+        (CASE WHEN glyburide_metformin IN ('Up', 'Down') THEN 1 ELSE 0 END) +
+        (CASE WHEN glipizide_metformin IN ('Up', 'Down') THEN 1 ELSE 0 END) +
+        (CASE WHEN glimepiride_pioglitazone IN ('Up', 'Down') THEN 1 ELSE 0 END) +
+        (CASE WHEN metformin_rosiglitazone IN ('Up', 'Down') THEN 1 ELSE 0 END) +
+        (CASE WHEN metformin_pioglitazone IN ('Up', 'Down') THEN 1 ELSE 0 END)
+    ),
+    
+    -- A1C data quality indicator
+    A1C_data_available = CASE 
+        WHEN A1Cresult NOT IN ('None', '?', '') AND A1Cresult IS NOT NULL THEN 1 
+        ELSE 0 
+    END,
+    
+    -- Clean missing values
+    medical_specialty = CASE 
+        WHEN medical_specialty IS NULL OR medical_specialty = '?' THEN 'Unknown'
+        ELSE medical_specialty
+    END,
+    diag_2 = CASE 
+        WHEN diag_2 IS NULL OR diag_2 = '?' THEN 'Unknown'
+        ELSE diag_2
+    END,
+    diag_3 = CASE 
+        WHEN diag_3 IS NULL OR diag_3 = '?' THEN 'Unknown'
+        ELSE diag_3
     END;
 
--- Apply same categorization logic to secondary and tertiary diagnoses
-UPDATE diabetic_staging 
-SET diag_2_category = 
-    CASE 
-        WHEN diag_2 LIKE '250%' THEN 'Diabetes'
-        WHEN diag_2 BETWEEN '390' AND '459' OR diag_2 IN ('414', '410', '427', '434', '435', '440', '433', '415', '426', '411') THEN 'Cardiovascular'
-        WHEN diag_2 BETWEEN '460' AND '519' OR diag_2 IN ('486', '491', '518', '507', '493') THEN 'Respiratory'
-        WHEN diag_2 BETWEEN '580' AND '629' OR diag_2 IN ('584', '599', '585', '586', '593', '595') THEN 'Genitourinary'
-        WHEN diag_2 BETWEEN '520' AND '579' OR diag_2 IN ('577', '578', '574', '560', '562', '530', '535') THEN 'Digestive'
-        WHEN diag_2 BETWEEN '001' AND '139' OR diag_2 IN ('682', '038', '041', '995') THEN 'Infectious'
-        WHEN diag_2 BETWEEN '140' AND '239' THEN 'Neoplasm'
-        WHEN diag_2 BETWEEN '240' AND '279' AND diag_2 NOT LIKE '250%' OR diag_2 IN ('276', '295', '296') THEN 'Endocrine'
-        WHEN diag_2 BETWEEN '800' AND '999' OR diag_2 IN ('820', '996', '998', '722') THEN 'Injury'
-        WHEN diag_2 BETWEEN '780' AND '799' OR diag_2 IN ('786', '780', '715', '789') THEN 'Symptoms'
-        WHEN diag_2 BETWEEN '290' AND '319' THEN 'Mental Health'
-        WHEN diag_2 BETWEEN '320' AND '389' OR diag_2 IN ('453', '436') THEN 'Nervous System'
-        WHEN diag_2 LIKE 'V%' THEN 'Supplementary'
-        WHEN diag_2 BETWEEN '680' AND '709' THEN 'Skin'
-        WHEN diag_2 BETWEEN '710' AND '739' THEN 'Musculoskeletal'
-        WHEN diag_2 IN ('Unknown', '?') OR diag_2 IS NULL THEN 'Unknown'
-        ELSE 'Other'
-    END;
-
-UPDATE diabetic_staging 
-SET diag_3_category = 
-    CASE 
-        WHEN diag_3 LIKE '250%' THEN 'Diabetes'
-        WHEN diag_3 BETWEEN '390' AND '459' OR diag_3 IN ('414', '410', '427', '434', '435', '440', '433', '415', '426', '411') THEN 'Cardiovascular'
-        WHEN diag_3 BETWEEN '460' AND '519' OR diag_3 IN ('486', '491', '518', '507', '493') THEN 'Respiratory'
-        WHEN diag_3 BETWEEN '580' AND '629' OR diag_3 IN ('584', '599', '585', '586', '593', '595') THEN 'Genitourinary'
-        WHEN diag_3 BETWEEN '520' AND '579' OR diag_3 IN ('577', '578', '574', '560', '562', '530', '535') THEN 'Digestive'
-        WHEN diag_3 BETWEEN '001' AND '139' OR diag_3 IN ('682', '038', '041', '995') THEN 'Infectious'
-        WHEN diag_3 BETWEEN '140' AND '239' THEN 'Neoplasm'
-        WHEN diag_3 BETWEEN '240' AND '279' AND diag_3 NOT LIKE '250%' OR diag_3 IN ('276', '295', '296') THEN 'Endocrine'
-        WHEN diag_3 BETWEEN '800' AND '999' OR diag_3 IN ('820', '996', '998', '722') THEN 'Injury'
-        WHEN diag_3 BETWEEN '780' AND '799' OR diag_3 IN ('786', '780', '715', '789') THEN 'Symptoms'
-        WHEN diag_3 BETWEEN '290' AND '319' THEN 'Mental Health'
-        WHEN diag_3 BETWEEN '320' AND '389' OR diag_3 IN ('453', '436') THEN 'Nervous System'
-        WHEN diag_3 LIKE 'V%' THEN 'Supplementary'
-        WHEN diag_3 BETWEEN '680' AND '709' THEN 'Skin'
-        WHEN diag_3 BETWEEN '710' AND '739' THEN 'Musculoskeletal'
-        WHEN diag_3 IN ('Unknown', '?') OR diag_3 IS NULL THEN 'Unknown'
-        ELSE 'Other'
-    END;
+-- Update statistics for query optimizer
+UPDATE STATISTICS diabetic_staging;
 
 -- ========================================================================================================
--- SECTION 7: CLINICAL RISK ASSESSMENT
+-- SECTION 6: OPTIMIZED DIAGNOSIS CATEGORIZATION WITH PARALLEL PROCESSING
 -- ========================================================================================================
--- Creates advanced comorbidity indicators for readmission risk stratification
-
--- Add clinical risk stratification columns
-ALTER TABLE diabetic_staging 
-ADD has_cardiovascular BIT DEFAULT 0,    -- Cardiovascular comorbidity flag
-    has_respiratory BIT DEFAULT 0,       -- Respiratory comorbidity flag  
-    has_kidney BIT DEFAULT 0,            -- Kidney/renal comorbidity flag
-    has_diabetes_primary BIT DEFAULT 0,  -- Diabetes as primary diagnosis
-    comorbidity_count INT DEFAULT 0;     -- Total major comorbidity count
-
--- Identify patients with cardiovascular comorbidities (highest readmission risk)
-UPDATE diabetic_staging 
-SET has_cardiovascular = 1
-WHERE diag_1_category = 'Cardiovascular' 
-   OR diag_2_category = 'Cardiovascular' 
-   OR diag_3_category = 'Cardiovascular';
-
--- Identify patients with respiratory comorbidities (second highest risk)
-UPDATE diabetic_staging 
-SET has_respiratory = 1
-WHERE diag_1_category = 'Respiratory' 
-   OR diag_2_category = 'Respiratory' 
-   OR diag_3_category = 'Respiratory';
-
--- Identify patients with kidney/renal complications (diabetic nephropathy risk)
-UPDATE diabetic_staging 
-SET has_kidney = 1
-WHERE diag_1_category = 'Genitourinary' 
-   OR diag_2_category = 'Genitourinary' 
-   OR diag_3_category = 'Genitourinary';
-
--- Identify patients with diabetes as primary diagnosis
-UPDATE diabetic_staging 
-SET has_diabetes_primary = 1
-WHERE diag_1_category = 'Diabetes';
-
--- Calculate total comorbidity burden (key readmission predictor)
-UPDATE diabetic_staging 
-SET comorbidity_count = (
-    CASE WHEN has_cardiovascular = 1 THEN 1 ELSE 0 END +
-    CASE WHEN has_respiratory = 1 THEN 1 ELSE 0 END +
-    CASE WHEN has_kidney = 1 THEN 1 ELSE 0 END
-);
-
--- Ensure no null values in risk indicators
-UPDATE diabetic_staging 
-SET has_cardiovascular = ISNULL(has_cardiovascular, 0),
-    has_respiratory = ISNULL(has_respiratory, 0),
-    has_kidney = ISNULL(has_kidney, 0),
-    has_diabetes_primary = ISNULL(has_diabetes_primary, 0);
-
--- Comorbidity Prevalence Analysis (Advanced CTE for Executive Reporting)
-WITH population_totals AS (
-    -- Calculate population-level comorbidity statistics
-    SELECT COUNT(*) as total_patients,
-           SUM(CAST(ds.has_cardiovascular AS INT)) as cardiovascular_count,
-           SUM(CAST(ds.has_respiratory AS INT)) as respiratory_count,
-           SUM(CAST(ds.has_kidney AS INT)) as kidney_count,
-           SUM(CAST(ds.has_diabetes_primary AS INT)) as diabetes_primary_count
-    FROM diabetic_staging ds
-),
-comorbidity_summary AS (
-    -- Transform data for executive presentation
-    SELECT 'Cardiovascular' as comorbidity_type, cardiovascular_count as patient_count, total_patients
-    FROM population_totals
-    UNION ALL
-    SELECT 'Respiratory', respiratory_count, total_patients FROM population_totals
-    UNION ALL  
-    SELECT 'Kidney', kidney_count, total_patients FROM population_totals
-    UNION ALL
-    SELECT 'Diabetes Primary', diabetes_primary_count, total_patients FROM population_totals
-)
-SELECT 
-    cs.comorbidity_type,
-    cs.patient_count,
-    ROUND(cs.patient_count * 100.0 / cs.total_patients, 2) as prevalence_percentage
-FROM comorbidity_summary cs
-ORDER BY cs.patient_count DESC;
-
--- ========================================================================================================
--- SECTION 8: PAYER CATEGORIZATION & FINANCIAL MODELING
--- ========================================================================================================
--- Creates business-relevant payer categories for financial impact analysis
-
--- Add standardized payer category for business analysis
-ALTER TABLE diabetic_staging 
-ADD payer_category VARCHAR(50);
-
--- Group payer codes into meaningful business categories
-UPDATE diabetic_staging 
-SET payer_category = CASE 
-    -- MEDICARE (Largest volume - 31.96% of patients)
-    WHEN payer_code IN ('MC', 'MP') THEN 'Medicare'
-    
-    -- MEDICAID (High-risk population - 4.01% of patients)  
-    WHEN payer_code IN ('MD', 'DM') THEN 'Medicaid'
-    
-    -- COMMERCIAL INSURANCE (Premium segment - 15.85% of patients)
-    WHEN payer_code IN ('HM', 'BC', 'CP', 'CM', 'PO', 'CH') THEN 'Commercial'
-    
-    -- SELF-PAY (High readmission risk - 4.92% of patients)
-    WHEN payer_code = 'SP' THEN 'Self-Pay'
-    
-    -- OTHER GOVERNMENT (VA, Military - 1.02% of patients)
-    WHEN payer_code = 'OG' THEN 'Other Government'
-    
-    -- WORKERS COMPENSATION (Low volume - 0.13% of patients)
-    WHEN payer_code = 'WC' THEN 'Workers Comp'
-    
-    -- UNKNOWN/MISSING (Data quality issue - 41.97% of patients)
-    WHEN payer_code IN ('Unknown', 'UN') THEN 'Unknown'
-    
-    -- OTHER/MISCELLANEOUS (Catch-all - 0.14% of patients)
-    WHEN payer_code IN ('OT', 'SI', 'FR') THEN 'Other'
-    
-    ELSE 'Other'
-END;
-
--- ========================================================================================================
--- SECTION 9: EXECUTIVE READMISSION ANALYSIS
--- ========================================================================================================
--- Comprehensive business intelligence queries for C-suite presentation
-
--- QUERY 1: Overall Portfolio Performance (Key Performance Indicators)
-SELECT 
-    COUNT(*) as total_encounters,
-    SUM(CAST(ds.readmitted_30_day AS INT)) as total_readmissions,
-    ROUND(SUM(CAST(ds.readmitted_30_day AS INT)) * 100.0 / COUNT(*), 2) as overall_readmission_rate,
-    FORMAT(SUM(CAST(ds.readmitted_30_day AS INT)) * 15000, 'C0') as total_annual_cost
-FROM diabetic_staging ds;
-
--- QUERY 2: Age-Based Risk Stratification Analysis
-SELECT 
-    ds.age as age_group,
-    COUNT(*) as encounters,
-    SUM(CAST(ds.readmitted_30_day AS INT)) as readmissions,
-    ROUND(SUM(CAST(ds.readmitted_30_day AS INT)) * 100.0 / COUNT(*), 2) as readmission_rate,
-    FORMAT(SUM(CAST(ds.readmitted_30_day AS INT)) * 15000, 'C0') as annual_cost_impact
-FROM diabetic_staging ds
-GROUP BY ds.age
-ORDER BY readmission_rate DESC;
-
--- QUERY 3: A1C Control Impact on Readmission Risk
-SELECT 
-    ds.A1C_category,
-    COUNT(*) as encounters,
-    SUM(CAST(ds.readmitted_30_day AS INT)) as readmissions,
-    ROUND(SUM(CAST(ds.readmitted_30_day AS INT)) * 100.0 / COUNT(*), 2) as readmission_rate,
-    FORMAT(SUM(CAST(ds.readmitted_30_day AS INT)) * 15000, 'C0') as annual_cost_impact
-FROM diabetic_staging ds
-GROUP BY ds.A1C_category
-ORDER BY readmission_rate DESC;
-
--- QUERY 4: Admission Pattern Analysis for Operational Insights
-SELECT 
-    ds.admission_type_desc,
-    COUNT(*) as encounters,
-    SUM(CAST(ds.readmitted_30_day AS INT)) as readmissions,
-    ROUND(SUM(CAST(ds.readmitted_30_day AS INT)) * 100.0 / COUNT(*), 2) as readmission_rate,
-    FORMAT(SUM(CAST(ds.readmitted_30_day AS INT)) * 15000, 'C0') as annual_cost_impact
-FROM diabetic_staging ds
-GROUP BY ds.admission_type_desc
-ORDER BY readmission_rate DESC;
-
--- QUERY 5: Payer Mix Analysis for Financial Planning
-SELECT 
-    ds.payer_category,
-    COUNT(*) as encounters,
-    SUM(CAST(ds.readmitted_30_day AS INT)) as readmissions,
-    ROUND(SUM(CAST(ds.readmitted_30_day AS INT)) * 100.0 / COUNT(*), 2) as readmission_rate,
-    FORMAT(SUM(CAST(ds.readmitted_30_day AS INT)) * 15000, 'C0') as annual_cost_impact
-FROM diabetic_staging ds
-GROUP BY ds.payer_category
-ORDER BY readmission_rate DESC;
-
--- QUERY 6: Strategic Target Cohort Identification (Advanced Multi-Tier CTE)
--- *** PRIMARY BUSINESS INTELLIGENCE QUERY FOR EXECUTIVE DECISION MAKING ***
-WITH high_risk_cohorts AS (
-    -- Step 1: Identify statistically significant cohorts with intervention potential
+-- Uses efficient CTE approach eliminating all subqueries and temp table dependencies
+WITH diagnosis_processing AS (
     SELECT 
-        ds.age,
-        ds.A1C_category,
-        ds.payer_category,
-        COUNT(*) as encounters,
-        SUM(CAST(ds.readmitted_30_day AS INT)) as readmissions
-    FROM diabetic_staging ds
-    GROUP BY ds.age, ds.A1C_category, ds.payer_category
-    HAVING COUNT(*) >= 100                                    -- Statistical significance threshold
-       AND SUM(CAST(ds.readmitted_30_day AS INT)) >= 10      -- Meaningful intervention opportunity
+        encounter_id,
+        -- Efficient prefix extraction
+        CASE 
+            WHEN diag_1 IS NULL OR diag_1 IN ('', '?', 'Unknown') THEN NULL
+            WHEN diag_1 LIKE 'V%' THEN 'V'
+            WHEN diag_1 LIKE 'E%' THEN 'E'
+            WHEN diag_1 = '250' OR diag_1 LIKE '250.%' THEN '250'
+            ELSE LEFT(REPLACE(diag_1, '.', ''), 3)
+        END as diag_1_clean,
+        
+        CASE 
+            WHEN diag_2 IS NULL OR diag_2 IN ('', '?', 'Unknown') THEN NULL
+            WHEN diag_2 LIKE 'V%' THEN 'V'
+            WHEN diag_2 LIKE 'E%' THEN 'E'
+            WHEN diag_2 = '250' OR diag_2 LIKE '250.%' THEN '250'
+            ELSE LEFT(REPLACE(diag_2, '.', ''), 3)
+        END as diag_2_clean,
+        
+        CASE 
+            WHEN diag_3 IS NULL OR diag_3 IN ('', '?', 'Unknown') THEN NULL
+            WHEN diag_3 LIKE 'V%' THEN 'V'
+            WHEN diag_3 LIKE 'E%' THEN 'E'
+            WHEN diag_3 = '250' OR diag_3 LIKE '250.%' THEN '250'
+            ELSE LEFT(REPLACE(diag_3, '.', ''), 3)
+        END as diag_3_clean
+    FROM diabetic_staging
 ),
-financial_impact AS (
-    -- Step 2: Calculate business metrics and ROI potential
+categorized AS (
     SELECT 
-        hrc.age as age_group,
-        hrc.A1C_category,
-        hrc.payer_category,
-        hrc.encounters,
-        hrc.readmissions,
-        ROUND(hrc.readmissions * 100.0 / hrc.encounters, 2) as readmission_rate,
-        hrc.readmissions * 15000 as current_annual_cost,
-        ROUND(hrc.readmissions * 0.10, 0) as potential_readmissions_prevented,
-        ROUND(hrc.readmissions * 0.10 * 15000, 0) as potential_annual_savings
-    FROM high_risk_cohorts hrc
+        dp.encounter_id,
+        -- Optimized categorization function
+        dbo.fn_get_diagnosis_category(dp.diag_1_clean) as diag_1_category,
+        dbo.fn_get_diagnosis_category(dp.diag_2_clean) as diag_2_category,
+        dbo.fn_get_diagnosis_category(dp.diag_3_clean) as diag_3_category
+    FROM diagnosis_processing dp
+)
+-- Single optimized update with efficient JOIN
+UPDATE ds WITH (TABLOCK)
+SET ds.diag_1_category = c.diag_1_category,
+    ds.diag_2_category = c.diag_2_category,
+    ds.diag_3_category = c.diag_3_category
+FROM diabetic_staging ds
+INNER JOIN categorized c ON ds.encounter_id = c.encounter_id;
+
+-- Optimized diagnosis categorization using CTEs instead of function with subquery
+WITH diagnosis_processing AS (
+    SELECT 
+        encounter_id,
+        -- Efficient prefix extraction
+        CASE 
+            WHEN diag_1 IS NULL OR diag_1 IN ('', '?', 'Unknown') THEN NULL
+            WHEN diag_1 LIKE 'V%' THEN 'V'
+            WHEN diag_1 LIKE 'E%' THEN 'E'
+            WHEN diag_1 = '250' OR diag_1 LIKE '250.%' THEN '250'
+            ELSE LEFT(REPLACE(diag_1, '.', ''), 3)
+        END as diag_1_clean,
+        
+        CASE 
+            WHEN diag_2 IS NULL OR diag_2 IN ('', '?', 'Unknown') THEN NULL
+            WHEN diag_2 LIKE 'V%' THEN 'V'
+            WHEN diag_2 LIKE 'E%' THEN 'E'
+            WHEN diag_2 = '250' OR diag_2 LIKE '250.%' THEN '250'
+            ELSE LEFT(REPLACE(diag_2, '.', ''), 3)
+        END as diag_2_clean,
+        
+        CASE 
+            WHEN diag_3 IS NULL OR diag_3 IN ('', '?', 'Unknown') THEN NULL
+            WHEN diag_3 LIKE 'V%' THEN 'V'
+            WHEN diag_3 LIKE 'E%' THEN 'E'
+            WHEN diag_3 = '250' OR diag_3 LIKE '250.%' THEN '250'
+            ELSE LEFT(REPLACE(diag_3, '.', ''), 3)
+        END as diag_3_clean
+    FROM diabetic_staging
 ),
-ranked_targets AS (
-    -- Step 3: Executive prioritization with portfolio impact analysis
+categorized AS (
+    SELECT 
+        dp.encounter_id,
+        -- Direct categorization logic (eliminates function subquery)
+        CASE 
+            WHEN dp.diag_1_clean IS NULL THEN 'Unknown'
+            WHEN dp.diag_1_clean = 'V' THEN 'Supplementary'
+            WHEN dp.diag_1_clean = 'E' THEN 'External Causes'
+            WHEN dp.diag_1_clean = '250' THEN 'Diabetes'
+            WHEN TRY_CONVERT(INT, dp.diag_1_clean) BETWEEN 1 AND 139 THEN 'Infectious'
+            WHEN TRY_CONVERT(INT, dp.diag_1_clean) BETWEEN 140 AND 239 THEN 'Neoplasm'
+            WHEN TRY_CONVERT(INT, dp.diag_1_clean) BETWEEN 240 AND 279 THEN 'Endocrine'
+            WHEN TRY_CONVERT(INT, dp.diag_1_clean) BETWEEN 290 AND 319 THEN 'Mental Health'
+            WHEN TRY_CONVERT(INT, dp.diag_1_clean) BETWEEN 320 AND 389 THEN 'Nervous System'
+            WHEN TRY_CONVERT(INT, dp.diag_1_clean) BETWEEN 390 AND 459 THEN 'Cardiovascular'
+            WHEN TRY_CONVERT(INT, dp.diag_1_clean) BETWEEN 460 AND 519 THEN 'Respiratory'
+            WHEN TRY_CONVERT(INT, dp.diag_1_clean) BETWEEN 520 AND 579 THEN 'Digestive'
+            WHEN TRY_CONVERT(INT, dp.diag_1_clean) BETWEEN 580 AND 629 THEN 'Genitourinary'
+            WHEN TRY_CONVERT(INT, dp.diag_1_clean) BETWEEN 680 AND 709 THEN 'Skin'
+            WHEN TRY_CONVERT(INT, dp.diag_1_clean) BETWEEN 710 AND 739 THEN 'Musculoskeletal'
+            WHEN TRY_CONVERT(INT, dp.diag_1_clean) BETWEEN 780 AND 799 THEN 'Symptoms'
+            WHEN TRY_CONVERT(INT, dp.diag_1_clean) BETWEEN 800 AND 999 THEN 'Injury'
+            ELSE 'Other'
+        END as diag_1_category,
+        
+        CASE 
+            WHEN dp.diag_2_clean IS NULL THEN 'Unknown'
+            WHEN dp.diag_2_clean = 'V' THEN 'Supplementary'
+            WHEN dp.diag_2_clean = 'E' THEN 'External Causes'
+            WHEN dp.diag_2_clean = '250' THEN 'Diabetes'
+            WHEN TRY_CONVERT(INT, dp.diag_2_clean) BETWEEN 1 AND 139 THEN 'Infectious'
+            WHEN TRY_CONVERT(INT, dp.diag_2_clean) BETWEEN 140 AND 239 THEN 'Neoplasm'
+            WHEN TRY_CONVERT(INT, dp.diag_2_clean) BETWEEN 240 AND 279 THEN 'Endocrine'
+            WHEN TRY_CONVERT(INT, dp.diag_2_clean) BETWEEN 290 AND 319 THEN 'Mental Health'
+            WHEN TRY_CONVERT(INT, dp.diag_2_clean) BETWEEN 320 AND 389 THEN 'Nervous System'
+            WHEN TRY_CONVERT(INT, dp.diag_2_clean) BETWEEN 390 AND 459 THEN 'Cardiovascular'
+            WHEN TRY_CONVERT(INT, dp.diag_2_clean) BETWEEN 460 AND 519 THEN 'Respiratory'
+            WHEN TRY_CONVERT(INT, dp.diag_2_clean) BETWEEN 520 AND 579 THEN 'Digestive'
+            WHEN TRY_CONVERT(INT, dp.diag_2_clean) BETWEEN 580 AND 629 THEN 'Genitourinary'
+            WHEN TRY_CONVERT(INT, dp.diag_2_clean) BETWEEN 680 AND 709 THEN 'Skin'
+            WHEN TRY_CONVERT(INT, dp.diag_2_clean) BETWEEN 710 AND 739 THEN 'Musculoskeletal'
+            WHEN TRY_CONVERT(INT, dp.diag_2_clean) BETWEEN 780 AND 799 THEN 'Symptoms'
+            WHEN TRY_CONVERT(INT, dp.diag_2_clean) BETWEEN 800 AND 999 THEN 'Injury'
+            ELSE 'Other'
+        END as diag_2_category,
+        
+        CASE 
+            WHEN dp.diag_3_clean IS NULL THEN 'Unknown'
+            WHEN dp.diag_3_clean = 'V' THEN 'Supplementary'
+            WHEN dp.diag_3_clean = 'E' THEN 'External Causes'
+            WHEN dp.diag_3_clean = '250' THEN 'Diabetes'
+            WHEN TRY_CONVERT(INT, dp.diag_3_clean) BETWEEN 1 AND 139 THEN 'Infectious'
+            WHEN TRY_CONVERT(INT, dp.diag_3_clean) BETWEEN 140 AND 239 THEN 'Neoplasm'
+            WHEN TRY_CONVERT(INT, dp.diag_3_clean) BETWEEN 240 AND 279 THEN 'Endocrine'
+            WHEN TRY_CONVERT(INT, dp.diag_3_clean) BETWEEN 290 AND 319 THEN 'Mental Health'
+            WHEN TRY_CONVERT(INT, dp.diag_3_clean) BETWEEN 320 AND 389 THEN 'Nervous System'
+            WHEN TRY_CONVERT(INT, dp.diag_3_clean) BETWEEN 390 AND 459 THEN 'Cardiovascular'
+            WHEN TRY_CONVERT(INT, dp.diag_3_clean) BETWEEN 460 AND 519 THEN 'Respiratory'
+            WHEN TRY_CONVERT(INT, dp.diag_3_clean) BETWEEN 520 AND 579 THEN 'Digestive'
+            WHEN TRY_CONVERT(INT, dp.diag_3_clean) BETWEEN 580 AND 629 THEN 'Genitourinary'
+            WHEN TRY_CONVERT(INT, dp.diag_3_clean) BETWEEN 680 AND 709 THEN 'Skin'
+            WHEN TRY_CONVERT(INT, dp.diag_3_clean) BETWEEN 710 AND 739 THEN 'Musculoskeletal'
+            WHEN TRY_CONVERT(INT, dp.diag_3_clean) BETWEEN 780 AND 799 THEN 'Symptoms'
+            WHEN TRY_CONVERT(INT, dp.diag_3_clean) BETWEEN 800 AND 999 THEN 'Injury'
+            ELSE 'Other'
+        END as diag_3_category
+        
+    FROM diagnosis_processing dp
+)
+-- Single optimized update with efficient JOIN
+UPDATE ds WITH (TABLOCK)
+SET ds.diag_1_category = c.diag_1_category,
+    ds.diag_2_category = c.diag_2_category,
+    ds.diag_3_category = c.diag_3_category
+FROM diabetic_staging ds
+INNER JOIN categorized c ON ds.encounter_id = c.encounter_id;
+
+-- ========================================================================================================
+-- SECTION 7: COMORBIDITY ASSESSMENT
+-- ========================================================================================================
+
+UPDATE diabetic_staging WITH (TABLOCK)
+SET 
+    has_cardiovascular = CASE 
+        WHEN diag_1_category = 'Cardiovascular' OR 
+             diag_2_category = 'Cardiovascular' OR 
+             diag_3_category = 'Cardiovascular' THEN 1 
+        ELSE 0 
+    END,
+    
+    has_respiratory = CASE 
+        WHEN diag_1_category = 'Respiratory' OR 
+             diag_2_category = 'Respiratory' OR 
+             diag_3_category = 'Respiratory' THEN 1 
+        ELSE 0 
+    END,
+    
+    has_kidney = CASE 
+        WHEN diag_1_category = 'Genitourinary' OR 
+             diag_2_category = 'Genitourinary' OR 
+             diag_3_category = 'Genitourinary' THEN 1 
+        ELSE 0 
+    END,
+    
+    has_diabetes_primary = CASE WHEN diag_1_category = 'Diabetes' THEN 1 ELSE 0 END;
+
+-- Calculate total comorbidity burden
+UPDATE diabetic_staging WITH (TABLOCK)
+SET comorbidity_count = has_cardiovascular + has_respiratory + has_kidney;
+
+-- ========================================================================================================
+-- SECTION 8: REFERENCE DATA MAPPING
+-- ========================================================================================================
+
+UPDATE ds WITH (TABLOCK)
+SET ds.admission_type_desc = ISNULL(atm.description, 'Unknown'),
+    ds.discharge_disposition_desc = ISNULL(ddm.description, 'Unknown'),
+    ds.admission_source_desc = ISNULL(asm.description, 'Unknown')
+FROM diabetic_staging ds
+LEFT JOIN admission_type_mapping atm ON ds.admission_type_id = atm.admission_type_id
+LEFT JOIN discharge_disposition_mapping ddm ON ds.discharge_disposition_id = ddm.discharge_disposition_id
+LEFT JOIN admission_source_mapping asm ON ds.admission_source_id = asm.admission_source_id;
+
+-- ========================================================================================================
+-- SECTION 9: EXECUTIVE ANALYTICS
+-- ========================================================================================================
+
+-- Portfolio KPIs
+SELECT 
+    COUNT_BIG(*) as total_encounters,
+    SUM(CAST(readmitted_30_day AS BIGINT)) as total_readmissions,
+    CAST(ROUND(SUM(CAST(readmitted_30_day AS FLOAT)) * 100.0 / COUNT_BIG(*), 2) AS DECIMAL(5,2)) as overall_readmission_rate,
+    SUM(CAST(readmitted_30_day AS BIGINT)) * 15000 as total_annual_cost,
+    CAST(SUM(CAST(readmitted_30_day AS BIGINT)) * 0.1 * 15000 AS MONEY) as savings_opportunity
+FROM diabetic_staging WITH (NOLOCK);
+
+-- AGE-BASED ANALYSIS WITH LENGTH OF STAY IMPACT (Comprehensive Financial Prioritization)
+WITH age_comprehensive_analysis AS (
+    SELECT 
+        age as age_group,
+        COUNT_BIG(*) as encounters,
+        SUM(CAST(readmitted_30_day AS BIGINT)) as readmissions,
+        CAST(ROUND(SUM(CAST(readmitted_30_day AS FLOAT)) * 100.0 / COUNT_BIG(*), 2) AS DECIMAL(5,2)) as readmission_rate,
+        
+        -- Length of stay metrics
+        CAST(ROUND(AVG(CAST(time_in_hospital AS FLOAT)), 1) AS DECIMAL(4,1)) as avg_length_of_stay,
+        CAST(ROUND(AVG(CASE WHEN readmitted_30_day = 1 THEN CAST(time_in_hospital AS FLOAT) END), 1) AS DECIMAL(4,1)) as avg_los_readmitted_patients,
+        
+        -- Episode cost calculations
+        CAST(ROUND(AVG(CAST(time_in_hospital AS FLOAT)) * 2000, 0) AS MONEY) as avg_cost_per_encounter,
+        CAST(ROUND(AVG(CASE WHEN readmitted_30_day = 1 THEN CAST(time_in_hospital AS FLOAT) END) * 2000, 0) AS MONEY) as avg_cost_per_readmission,
+        
+        -- Total financial impact
+        SUM(CAST(readmitted_30_day AS BIGINT)) * 15000 as readmission_penalty_cost,
+        CAST(SUM(CASE WHEN readmitted_30_day = 1 THEN time_in_hospital * 2000 END) AS MONEY) as total_readmission_episode_cost,
+        CAST((SUM(CAST(readmitted_30_day AS BIGINT)) * 15000) + SUM(CASE WHEN readmitted_30_day = 1 THEN time_in_hospital * 2000 END) AS MONEY) as total_annual_cost_impact
+        
+    FROM diabetic_staging WITH (NOLOCK)
+    GROUP BY age
+    HAVING COUNT_BIG(*) >= 50  -- Statistical significance threshold
+),
+prioritization_analysis AS (
     SELECT *,
-           ROW_NUMBER() OVER (ORDER BY fi.potential_annual_savings DESC, fi.readmission_rate DESC) as priority_rank,
-           ROUND(fi.potential_annual_savings * 100.0 / SUM(fi.potential_annual_savings) OVER(), 1) as percent_of_total_savings
-    FROM financial_impact fi
+        -- Cost efficiency metrics
+        CAST(total_annual_cost_impact / NULLIF(readmissions, 0) AS MONEY) as cost_per_readmission_episode,
+        
+        -- Business ranking factors
+        ROW_NUMBER() OVER (ORDER BY total_annual_cost_impact DESC) as total_cost_rank,
+        ROW_NUMBER() OVER (ORDER BY readmission_rate DESC) as readmission_rate_rank,
+        ROW_NUMBER() OVER (ORDER BY readmissions DESC) as volume_rank,
+        
+        -- Business case strength score
+        CAST(total_annual_cost_impact * readmission_rate / 100.0 AS MONEY) as intervention_business_case_score
+        
+    FROM age_comprehensive_analysis
 )
--- Executive Summary: Top-Priority Intervention Targets
 SELECT 
-    rt.priority_rank,
-    rt.age_group,
-    rt.A1C_category,
-    rt.payer_category,
-    FORMAT(rt.encounters, 'N0') as encounters,
-    FORMAT(rt.readmissions, 'N0') as readmissions,
-    CONCAT(rt.readmission_rate, '%') as readmission_rate,
-    FORMAT(rt.current_annual_cost, 'C0') as current_annual_cost,
-    FORMAT(rt.potential_readmissions_prevented, 'N0') as readmissions_preventable,
-    FORMAT(rt.potential_annual_savings, 'C0') as annual_savings_potential,
-    CONCAT(rt.percent_of_total_savings, '%') as portfolio_impact
-FROM ranked_targets rt
-WHERE rt.priority_rank <= 15  -- Top 15 targets for executive focus
-ORDER BY rt.priority_rank;
+    pa.age_group,
+    FORMAT(pa.encounters, 'N0') as encounters,
+    FORMAT(pa.readmissions, 'N0') as readmissions,
+    CONCAT(pa.readmission_rate, '%') as readmission_rate,
+    
+    -- Length of stay analysis
+    CONCAT(pa.avg_length_of_stay, ' days') as avg_length_of_stay,
+    CONCAT(pa.avg_los_readmitted_patients, ' days') as avg_los_readmitted,
+    
+    -- Financial breakdown
+    FORMAT(pa.avg_cost_per_encounter, 'C0') as avg_cost_per_encounter,
+    FORMAT(pa.avg_cost_per_readmission, 'C0') as avg_cost_per_readmission,
+    FORMAT(pa.readmission_penalty_cost, 'C0') as readmission_penalties,
+    FORMAT(pa.total_readmission_episode_cost, 'C0') as episode_costs,
+    FORMAT(pa.total_annual_cost_impact, 'C0') as total_annual_impact,
+    
+    -- Business prioritization
+    FORMAT(pa.cost_per_readmission_episode, 'C0') as cost_per_readmission_episode,
+    pa.total_cost_rank as total_impact_priority,
+    pa.readmission_rate_rank as rate_priority,
+    
+    -- Executive decision support
+    CASE 
+        WHEN pa.total_cost_rank <= 3 THEN 'HIGH PRIORITY'
+        WHEN pa.total_cost_rank <= 6 THEN 'MEDIUM PRIORITY' 
+        ELSE 'MONITOR'
+    END as intervention_priority,
+    
+    FORMAT(pa.intervention_business_case_score, 'C0') as business_case_strength
 
--- QUERY 7: Clinical Risk Factor Analysis for Care Management
+FROM prioritization_analysis pa
+ORDER BY pa.total_annual_cost_impact DESC
+OPTION (MAXDOP 4);
+
+-- A1C impact analysis
 SELECT 
-    ds.comorbidity_count,
-    ds.has_cardiovascular,
-    ds.has_respiratory,
-    COUNT(*) as encounters,
-    SUM(CAST(ds.readmitted_30_day AS INT)) as readmissions,
-    ROUND(SUM(CAST(ds.readmitted_30_day AS INT)) * 100.0 / COUNT(*), 2) as readmission_rate,
-    FORMAT(SUM(CAST(ds.readmitted_30_day AS INT)) * 15000, 'C0') as annual_cost_impact
-FROM diabetic_staging ds
-GROUP BY ds.comorbidity_count, ds.has_cardiovascular, ds.has_respiratory
-HAVING COUNT(*) >= 50  -- Focus on statistically meaningful cohorts
+    A1C_category,
+    COUNT_BIG(*) as encounters,
+    SUM(CAST(readmitted_30_day AS BIGINT)) as readmissions,
+    CAST(ROUND(SUM(CAST(readmitted_30_day AS FLOAT)) * 100.0 / COUNT_BIG(*), 2) AS DECIMAL(5,2)) as readmission_rate,
+    CAST(COUNT_BIG(*) * 100.0 / SUM(COUNT_BIG(*)) OVER() AS DECIMAL(5,2)) as percent_of_population,
+    SUM(CAST(readmitted_30_day AS BIGINT)) * 15000 as annual_cost_impact
+FROM diabetic_staging WITH (NOLOCK)
+GROUP BY A1C_category
+ORDER BY annual_cost_impact DESC;
+
+-- Payer risk assessment
+SELECT 
+    payer_category,
+    COUNT_BIG(*) as encounters,
+    SUM(CAST(readmitted_30_day AS BIGINT)) as readmissions,
+    CAST(ROUND(SUM(CAST(readmitted_30_day AS FLOAT)) * 100.0 / COUNT_BIG(*), 2) AS DECIMAL(5,2)) as readmission_rate,
+    SUM(CAST(readmitted_30_day AS BIGINT)) * 15000 as annual_cost_impact
+FROM diabetic_staging WITH (NOLOCK)
+GROUP BY payer_category
 ORDER BY readmission_rate DESC;
 
--- QUERY 8: Medication Management Intervention Opportunities
+-- ========================================================================================================
+-- SECTION 10: TARGET IDENTIFICATION
+-- ========================================================================================================
+
+WITH base_stats AS (
+    -- Population baseline metrics
+    SELECT 
+        COUNT_BIG(*) as total_encounters,
+        SUM(CAST(readmitted_30_day AS BIGINT)) as total_readmissions,
+        SUM(CAST(readmitted_30_day AS BIGINT)) * 15000 as total_cost
+    FROM diabetic_staging
+),
+segment_analysis AS (
+    SELECT 
+        age, A1C_category, payer_category, admission_type_desc,
+        COUNT_BIG(*) as encounters,
+        SUM(CAST(readmitted_30_day AS BIGINT)) as readmissions,
+        CAST(ROUND(SUM(CAST(readmitted_30_day AS FLOAT)) * 100.0 / COUNT_BIG(*), 2) AS DECIMAL(5,2)) as readmission_rate
+    FROM diabetic_staging WITH (NOLOCK)
+    GROUP BY age, A1C_category, payer_category, admission_type_desc
+    HAVING COUNT_BIG(*) >= 100 AND SUM(CAST(readmitted_30_day AS BIGINT)) >= 10
+),
+financial_modeling AS (
+    SELECT 
+        sa.*,
+        sa.readmissions * 15000 as current_annual_cost,
+        CAST(sa.readmissions * 0.15 * 15000 AS MONEY) as conservative_savings_15pct,
+        CAST(sa.readmissions * 0.25 * 15000 AS MONEY) as aggressive_savings_25pct,
+        -- ROI calculation with $50K intervention cost per 1000 patients
+        CAST((sa.readmissions * 0.15 * 15000) - (sa.encounters * 50.0) AS MONEY) as net_roi_conservative
+    FROM segment_analysis sa
+    WHERE sa.readmission_rate > 11.16
+),
+ranked_opportunities AS (
+    SELECT *,
+        ROW_NUMBER() OVER (ORDER BY conservative_savings_15pct DESC, readmission_rate DESC) as priority_rank,
+        CAST(conservative_savings_15pct * 100.0 / SUM(conservative_savings_15pct) OVER() AS DECIMAL(5,2)) as percent_portfolio_impact
+    FROM financial_modeling fm
+    WHERE fm.net_roi_conservative > 0
+)
+-- Top 15 intervention targets
 SELECT 
-    ds.med_change_flag,
-    ds.insulin_change_flag,
-    COUNT(*) as encounters,
-    SUM(CAST(ds.readmitted_30_day AS INT)) as readmissions,
-    ROUND(SUM(CAST(ds.readmitted_30_day AS INT)) * 100.0 / COUNT(*), 2) as readmission_rate,
-    FORMAT(SUM(CAST(ds.readmitted_30_day AS INT)) * 15000, 'C0') as annual_cost_impact
-FROM diabetic_staging ds
-GROUP BY ds.med_change_flag, ds.insulin_change_flag
-ORDER BY readmission_rate DESC;
+    ro.priority_rank, ro.age as age_group, ro.A1C_category, ro.payer_category, ro.admission_type_desc,
+    FORMAT(ro.encounters, 'N0') as target_population,
+    FORMAT(ro.readmissions, 'N0') as annual_readmissions,
+    CONCAT(ro.readmission_rate, '%') as readmission_rate,
+    FORMAT(ro.current_annual_cost, 'C0') as current_cost,
+    FORMAT(ro.conservative_savings_15pct, 'C0') as conservative_savings,
+    FORMAT(ro.aggressive_savings_25pct, 'C0') as aggressive_savings,
+    FORMAT(ro.net_roi_conservative, 'C0') as net_roi,
+    CONCAT(ro.percent_portfolio_impact, '%') as portfolio_impact
+FROM ranked_opportunities ro
+WHERE ro.priority_rank <= 15
+ORDER BY ro.priority_rank
+OPTION (MAXDOP 8, OPTIMIZE FOR UNKNOWN);
 
 -- ========================================================================================================
--- SECTION 10: PROGRAM IMPACT MODELING
+-- SECTION 11: PERFORMANCE MONITORING
 -- ========================================================================================================
--- ROI analysis for intervention program business case development
 
--- SCENARIO A: Overall Program Impact (Portfolio-Wide Intervention)
-SELECT 
-    'Overall Program Impact' as intervention_scenario,
-    FORMAT(COUNT(*), 'N0') as total_encounters,
-    FORMAT(SUM(CAST(ds.readmitted_30_day AS INT)), 'N0') as current_readmissions,
-    FORMAT(ROUND(SUM(CAST(ds.readmitted_30_day AS INT)) * 0.9, 0), 'N0') as readmissions_after_reduction,
-    FORMAT(ROUND(SUM(CAST(ds.readmitted_30_day AS INT)) * 0.1, 0), 'N0') as readmissions_prevented,
-    FORMAT(ROUND(SUM(CAST(ds.readmitted_30_day AS INT)) * 0.1 * 15000, 0), 'C0') as annual_savings_potential
-FROM diabetic_staging ds;
+-- Enhanced performance monitoring view using CTEs (eliminates subqueries and improves readability)
+CREATE VIEW v_readmission_performance_monitor AS
+WITH data_freshness AS (
+    SELECT 
+        'Data Freshness' as metric_type,
+        MAX(encounter_id) as latest_encounter,
+        COUNT_BIG(*) as total_records,
+        GETDATE() as last_updated
+    FROM diabetic_staging
+),
+index_usage AS (
+    SELECT 
+        'Index Usage' as metric_type,
+        NULL as latest_encounter,
+        COUNT_BIG(*) as total_records,
+        GETDATE() as last_updated
+    FROM sys.dm_db_index_usage_stats ius
+    WHERE ius.database_id = DB_ID() 
+      AND ius.object_id = OBJECT_ID('diabetic_staging')
+)
+SELECT * FROM data_freshness
+UNION ALL
+SELECT * FROM index_usage;
 
--- SCENARIO B: High-Risk Cohort Targeting (2+ Major Comorbidities)
-SELECT 
-    'High-Risk Cohort (2+ Comorbidities)' as intervention_scenario,
-    FORMAT(COUNT(*), 'N0') as total_encounters,
-    FORMAT(SUM(CAST(ds.readmitted_30_day AS INT)), 'N0') as current_readmissions,
-    FORMAT(ROUND(SUM(CAST(ds.readmitted_30_day AS INT)) * 0.9, 0), 'N0') as readmissions_after_reduction,
-    FORMAT(ROUND(SUM(CAST(ds.readmitted_30_day AS INT)) * 0.1, 0), 'N0') as readmissions_prevented,
-    FORMAT(ROUND(SUM(CAST(ds.readmitted_30_day AS INT)) * 0.1 * 15000, 0), 'C0') as annual_savings_potential
-FROM diabetic_staging ds
-WHERE ds.comorbidity_count >= 2;
-
--- SCENARIO C: A1C Control Program (Uncontrolled Diabetes Focus)
-SELECT 
-    'Uncontrolled A1C Program' as intervention_scenario,
-    FORMAT(COUNT(*), 'N0') as total_encounters,
-    FORMAT(SUM(CAST(ds.readmitted_30_day AS INT)), 'N0') as current_readmissions,
-    FORMAT(ROUND(SUM(CAST(ds.readmitted_30_day AS INT)) * 0.9, 0), 'N0') as readmissions_after_reduction,
-    FORMAT(ROUND(SUM(CAST(ds.readmitted_30_day AS INT)) * 0.1, 0), 'N0') as readmissions_prevented,
-    FORMAT(ROUND(SUM(CAST(ds.readmitted_30_day AS INT)) * 0.1 * 15000, 0), 'C0') as annual_savings_potential
-FROM diabetic_staging ds
-WHERE ds.A1C_category = 'Uncontrolled';
+-- Database maintenance procedure
+CREATE PROCEDURE sp_optimize_diabetic_analysis
+AS
+BEGIN
+    SET NOCOUNT ON;
+    
+    -- Update statistics for optimal query plans
+    UPDATE STATISTICS diabetic_staging WITH FULLSCAN;
+    
+    -- Rebuild indexes for large datasets
+    ALTER INDEX ALL ON diabetic_staging REBUILD 
+    WITH (ONLINE = ON, MAXDOP = 4, SORT_IN_TEMPDB = ON);
+    
+    UPDATE STATISTICS diabetic_staging;
+    PRINT 'Performance optimization completed at ' + CONVERT(VARCHAR, GETDATE());
+END;
 
 -- ========================================================================================================
--- SECTION 11: TARGETED INTERVENTION ANALYSIS
+-- SECTION 12: BATCH PROCESSING FOR ENTERPRISE SCALE
 -- ========================================================================================================
--- Precision targeting for pilot program development
 
--- TARGET 1: Medication Management + High Comorbidity Program
-SELECT 
-    'Medication Management + High Comorbidity' as pilot_program,
-    FORMAT(COUNT(*), 'N0') as target_population,
-    FORMAT(SUM(CAST(ds.readmitted_30_day AS INT)), 'N0') as current_readmissions,
-    CONCAT(ROUND(SUM(CAST(ds.readmitted_30_day AS INT)) * 100.0 / COUNT(*), 2), '%') as readmission_rate,
-    FORMAT(ROUND(SUM(CAST(ds.readmitted_30_day AS INT)) * 0.15 * 15000, 0), 'C0') as savings_potential_15pct_reduction
-FROM diabetic_staging ds
-WHERE (ds.med_change_flag = 1 OR ds.insulin_change_flag = 1) 
-  AND ds.comorbidity_count >= 2;
+-- Enhanced batch processing with CTE-based progress tracking (eliminates subquery in variable assignment)
+CREATE PROCEDURE sp_process_large_diabetic_dataset
+    @batch_size INT = 100000
+AS
+BEGIN
+    SET NOCOUNT ON;
+    
+    DECLARE @processed_count INT = 0;
+    DECLARE @total_count INT;
+    
+    -- Use CTE for initial count calculation (more efficient than direct assignment)
+    WITH processing_scope AS (
+        SELECT COUNT_BIG(*) as records_to_process
+        FROM diabetic_staging 
+        WHERE comorbidity_count IS NULL
+    )
+    SELECT @total_count = records_to_process FROM processing_scope;
+    
+    WHILE @processed_count < @total_count
+    BEGIN
+        -- CTE-based batch processing for better optimization
+        WITH batch_target AS (
+            SELECT TOP (@batch_size) encounter_id,
+                   (has_cardiovascular + has_respiratory + has_kidney) as calculated_comorbidity_count
+            FROM diabetic_staging 
+            WHERE comorbidity_count IS NULL
+        )
+        UPDATE ds WITH (TABLOCK)
+        SET ds.comorbidity_count = bt.calculated_comorbidity_count
+        FROM diabetic_staging ds
+        INNER JOIN batch_target bt ON ds.encounter_id = bt.encounter_id;
+        
+        SET @processed_count = @processed_count + @@ROWCOUNT;
+        
+        -- Progress reporting
+        IF @processed_count % (@batch_size * 10) = 0
+            PRINT 'Processed ' + FORMAT(@processed_count, 'N0') + ' of ' + FORMAT(@total_count, 'N0') + ' records';
+        
+        -- Brief pause to prevent blocking
+        WAITFOR DELAY '00:00:01';
+    END;
+    
+    PRINT 'Batch processing completed: ' + FORMAT(@processed_count, 'N0') + ' records processed';
+END;
 
--- TARGET 2: Vulnerable Population Program (Self-Pay/Medicaid + Poor Control)
-SELECT 
-    'Vulnerable Population (Self-Pay/Medicaid + Uncontrolled A1C)' as pilot_program,
-    FORMAT(COUNT(*), 'N0') as target_population,
-    FORMAT(SUM(CAST(ds.readmitted_30_day AS INT)), 'N0') as current_readmissions,
-    CONCAT(ROUND(SUM(CAST(ds.readmitted_30_day AS INT)) * 100.0 / COUNT(*), 2), '%') as readmission_rate,
-    FORMAT(ROUND(SUM(CAST(ds.readmitted_30_day AS INT)) * 0.15 * 15000, 0), 'C0') as savings_potential_15pct_reduction
-FROM diabetic_staging ds
-WHERE ds.payer_category IN ('Self-Pay', 'Medicaid') 
-  AND ds.A1C_category = 'Uncontrolled';
+-- ========================================================================================================
+-- SECTION 13: OPTIMIZED REPORTING QUERIES FOR REAL-TIME DASHBOARDS
+-- ========================================================================================================
 
--- TARGET 3: Emergency + Cardiovascular High-Risk Program
+-- REAL-TIME DASHBOARD QUERY (Sub-second response time target)
 SELECT 
-    'Emergency Cardiovascular Program' as pilot_program,
-    FORMAT(COUNT(*), 'N0') as target_population,
-    FORMAT(SUM(CAST(ds.readmitted_30_day AS INT)), 'N0') as current_readmissions,
-    CONCAT(ROUND(SUM(CAST(ds.readmitted_30_day AS INT)) * 100.0 / COUNT(*), 2), '%') as readmission_rate,
-    FORMAT(ROUND(SUM(CAST(ds.readmitted_30_day AS INT)) * 0.15 * 15000, 0), 'C0') as savings_potential_15pct_reduction
-FROM diabetic_staging ds
-WHERE ds.admission_type_desc = 'Emergency' 
-  AND ds.has_cardiovascular = 1;
+    'Portfolio Overview' as dashboard_section,
+    FORMAT(COUNT_BIG(*), 'N0') as total_encounters,
+    FORMAT(SUM(CAST(readmitted_30_day AS BIGINT)), 'N0') as total_readmissions,
+    CAST(ROUND(AVG(CAST(readmitted_30_day AS FLOAT)) * 100, 2) AS DECIMAL(5,2)) as avg_readmission_rate,
+    FORMAT(SUM(CAST(readmitted_30_day AS BIGINT)) * 15000, 'C0') as total_annual_cost
+FROM diabetic_staging WITH (NOLOCK)
+UNION ALL
+SELECT 
+    'High-Risk Alert',
+    FORMAT(COUNT_BIG(*), 'N0'),
+    FORMAT(SUM(CAST(readmitted_30_day AS BIGINT)), 'N0'),
+    CAST(ROUND(AVG(CAST(readmitted_30_day AS FLOAT)) * 100, 2) AS DECIMAL(5,2)),
+    FORMAT(SUM(CAST(readmitted_30_day AS BIGINT)) * 15000, 'C0')
+FROM diabetic_staging WITH (NOLOCK)
+WHERE comorbidity_count >= 2 AND A1C_category = 'Not Tested'
+OPTION (MAXDOP 4);
+
+-- TRENDING ANALYSIS (Optimized for time-series patterns)
+CREATE VIEW v_readmission_trends AS
+SELECT 
+    admission_type_desc,
+    payer_category,
+    A1C_category,
+    COUNT_BIG(*) as volume,
+    CAST(ROUND(AVG(CAST(readmitted_30_day AS FLOAT)) * 100, 2) AS DECIMAL(5,2)) as readmission_rate,
+    SUM(CAST(readmitted_30_day AS BIGINT)) * 15000 as financial_impact
+FROM diabetic_staging
+GROUP BY admission_type_desc, payer_category, A1C_category
+HAVING COUNT_BIG(*) >= 50;
+
+-- ========================================================================================================
+-- PERFORMANCE VALIDATION & MONITORING
+-- ========================================================================================================
+
+-- Query execution plan analysis for large datasets
+SET STATISTICS IO ON;
+SET STATISTICS TIME ON;
+
+-- Test query performance on key analytical queries
+SELECT 'Performance Test: Age Analysis' as test_name;
+SELECT age, COUNT_BIG(*), AVG(CAST(readmitted_30_day AS FLOAT))
+FROM diabetic_staging WITH (NOLOCK)
+GROUP BY age
+OPTION (MAXDOP 4);
+
+-- Monitor index usage and efficiency (CTE version eliminates implicit subqueries)
+WITH index_stats AS (
+    SELECT 
+        i.name as index_name,
+        ISNULL(ius.user_seeks, 0) as user_seeks,
+        ISNULL(ius.user_scans, 0) as user_scans,
+        ISNULL(ius.user_lookups, 0) as user_lookups,
+        ISNULL(ius.user_updates, 0) as user_updates
+    FROM sys.indexes i
+    LEFT JOIN sys.dm_db_index_usage_stats ius 
+        ON i.object_id = ius.object_id 
+        AND i.index_id = ius.index_id
+        AND ius.database_id = DB_ID()
+    WHERE i.object_id = OBJECT_ID('diabetic_staging')
+),
+index_efficiency_calc AS (
+    SELECT *,
+        (user_seeks + user_scans + user_lookups) as total_reads,
+        CASE 
+            WHEN (user_seeks + user_scans + user_lookups) = 0 THEN 'UNUSED'
+            WHEN user_updates > (user_seeks + user_scans + user_lookups) * 2 THEN 'HIGH_MAINTENANCE'
+            ELSE 'OPTIMAL'
+        END as index_efficiency
+    FROM index_stats
+)
+SELECT 
+    index_name,
+    user_seeks,
+    user_scans,
+    user_lookups,
+    user_updates,
+    total_reads,
+    index_efficiency
+FROM index_efficiency_calc
+ORDER BY total_reads DESC;
+
+SET STATISTICS IO OFF;
+SET STATISTICS TIME OFF;
+
+-- ========================================================================================================
+-- END ANALYSIS
+-- ========================================================================================================
+
+ 
+
+
 
 -- ========================================================================================================
 -- END
