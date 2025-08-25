@@ -379,46 +379,55 @@ FROM diabetic_staging;
 -- ========================================================================================================
 
 -- High-Impact Segments for Intervention
+-- ========================================================================================================
+-- SECTION 9: TARGET IDENTIFICATION (CORRECTED)
+-- ========================================================================================================
+
+-- High-Impact Segments for Intervention
 WITH segment_analysis AS (
     SELECT 
-        age, A1C_category, payer_category, admission_type_desc,
+        age, A1C_category, payer_category, admission_type_desc, comorbidity_count,
         COUNT(*) as encounters,
         SUM(readmitted_30_day) as readmissions,
-        ROUND(SUM(CAST(readmitted_30_day AS FLOAT)) * 100.0 / COUNT(*), 2) as readmission_rate
+        ROUND(SUM(CAST(readmitted_30_day AS FLOAT)) * 100.0 / COUNT(*), 2) as readmission_rate,
+        ROUND(AVG(CAST(charlson_comorbidity_index AS FLOAT)), 1) as avg_charlson_score
     FROM diabetic_staging
-    GROUP BY age, A1C_category, payer_category, admission_type_desc
-    HAVING COUNT(*) >= 50 AND SUM(readmitted_30_day) >= 5
+    GROUP BY age, A1C_category, payer_category, admission_type_desc, comorbidity_count
+    HAVING COUNT(*) >= 100 AND SUM(readmitted_30_day) >= 10  -- Statistical significance thresholds
 ),
-financial_impact AS (
+financial_modeling AS (
+    SELECT 
+        sa.*,
+        sa.readmissions * 15000 as current_annual_cost,
+        ROUND(sa.readmissions * 0.15 * 15000, 0) as conservative_savings_15pct,
+        ROUND(sa.readmissions * 0.25 * 15000, 0) as aggressive_savings_25pct,
+        -- ROI calculation: 15% reduction savings minus $50 per encounter intervention cost
+        ROUND((sa.readmissions * 0.15 * 15000) - (sa.encounters * 50.0), 0) as net_roi_conservative
+    FROM segment_analysis sa
+    WHERE sa.readmission_rate > 11.16  -- Above overall average (from presentation: ~11%)
+),
+ranked_opportunities AS (
     SELECT *,
-        readmissions * 15000 as current_annual_cost,
-        readmissions * 0.15 * 15000 as conservative_savings_15pct,
-        (readmissions * 0.15 * 15000) - (encounters * 50) as net_roi
-    FROM segment_analysis
-    WHERE readmission_rate > 11.0  -- Above average
+        ROW_NUMBER() OVER (ORDER BY conservative_savings_15pct DESC, readmission_rate DESC, avg_charlson_score DESC) as priority_rank,
+        ROUND(conservative_savings_15pct * 100.0 / SUM(conservative_savings_15pct) OVER(), 2) as percent_portfolio_impact
+    FROM financial_modeling
+    WHERE net_roi_conservative > 0  -- Positive ROI only
 )
-SELECT TOP 10
-    age, A1C_category, payer_category, admission_type_desc,
+-- Top 15 intervention targets with comorbidity insights
+SELECT 
+    priority_rank, age as age_group, A1C_category, payer_category, admission_type_desc,
+    comorbidity_count, avg_charlson_score,
     encounters as target_population,
     readmissions as annual_readmissions,
-    readmission_rate,
+    CONCAT(readmission_rate, '%') as readmission_rate,
     current_annual_cost,
     conservative_savings_15pct,
-    net_roi
-FROM financial_impact
-WHERE net_roi > 0
-ORDER BY conservative_savings_15pct DESC;
-
--- Emergency Cardiovascular Program Analysis
-SELECT 
-    'Emergency Cardiovascular Program' as pilot_program,
-    COUNT(*) as target_population,
-    SUM(readmitted_30_day) as current_readmissions,
-    ROUND(SUM(readmitted_30_day) * 0.15 * 15000, 0) as savings_potential_15pct_reduction,
-    ROUND(AVG(CAST(comorbidity_count AS FLOAT)), 1) as avg_comorbidities,
-    ROUND(AVG(CAST(charlson_comorbidity_index AS FLOAT)), 1) as avg_charlson_score
-FROM diabetic_staging 
-WHERE admission_type_desc = 'Emergency' AND has_cardiovascular = 1;
+    aggressive_savings_25pct,
+    net_roi_conservative as net_roi,
+    CONCAT(percent_portfolio_impact, '%') as portfolio_impact
+FROM ranked_opportunities
+WHERE priority_rank <= 15
+ORDER BY priority_rank;
 
 -- ========================================================================================================
 -- SECTION 10: SUMMARY REPORTS
