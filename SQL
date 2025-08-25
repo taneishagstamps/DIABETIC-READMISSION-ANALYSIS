@@ -1,8 +1,9 @@
 -- ================================================================
--- DIABETIC READMISSION ANALYSIS 
+-- DIABETIC READMISSION ANALYSIS WITH ENHANCED COMORBIDITY TRACKING
 -- ================================================================
 -- Production-ready analysis for datasets >1M records
 -- Optimizations: Strategic indexing, batch operations, parallel processing
+-- Enhanced with comprehensive comorbidity assessment including Charlson Index
 
 SET NOCOUNT ON;
 GO
@@ -58,7 +59,7 @@ CREATE NONCLUSTERED INDEX IX_diabetic_staging_comorbidity
 ON diabetic_staging (diag_1, diag_2, diag_3, readmitted);
 
 -- ========================================================================================================
--- SECTION 3: BULK COLUMN ADDITION
+-- SECTION 3: BULK COLUMN ADDITION WITH ENHANCED COMORBIDITY TRACKING
 -- ========================================================================================================
 
 ALTER TABLE diabetic_staging ADD
@@ -73,12 +74,17 @@ ALTER TABLE diabetic_staging ADD
     any_updown_flag BIT DEFAULT 0,
     num_meds_changed TINYINT DEFAULT 0,
     
-    -- Clinical risk factors
+    -- Enhanced clinical risk factors with comprehensive comorbidity tracking
     has_cardiovascular BIT DEFAULT 0,
     has_respiratory BIT DEFAULT 0,
     has_kidney BIT DEFAULT 0,
     has_diabetes_primary BIT DEFAULT 0,
+    has_mental_health BIT DEFAULT 0,
+    has_hypertension BIT DEFAULT 0,
+    has_obesity BIT DEFAULT 0,
+    has_substance_abuse BIT DEFAULT 0,
     comorbidity_count TINYINT DEFAULT 0,
+    charlson_comorbidity_index TINYINT DEFAULT 0,
     
     -- Reference descriptions
     admission_type_desc VARCHAR(150),
@@ -268,51 +274,6 @@ UPDATE STATISTICS diabetic_staging;
 -- SECTION 6: OPTIMIZED DIAGNOSIS CATEGORIZATION WITH PARALLEL PROCESSING
 -- ========================================================================================================
 -- Uses efficient CTE approach eliminating all subqueries and temp table dependencies
-WITH diagnosis_processing AS (
-    SELECT 
-        encounter_id,
-        -- Efficient prefix extraction
-        CASE 
-            WHEN diag_1 IS NULL OR diag_1 IN ('', '?', 'Unknown') THEN NULL
-            WHEN diag_1 LIKE 'V%' THEN 'V'
-            WHEN diag_1 LIKE 'E%' THEN 'E'
-            WHEN diag_1 = '250' OR diag_1 LIKE '250.%' THEN '250'
-            ELSE LEFT(REPLACE(diag_1, '.', ''), 3)
-        END as diag_1_clean,
-        
-        CASE 
-            WHEN diag_2 IS NULL OR diag_2 IN ('', '?', 'Unknown') THEN NULL
-            WHEN diag_2 LIKE 'V%' THEN 'V'
-            WHEN diag_2 LIKE 'E%' THEN 'E'
-            WHEN diag_2 = '250' OR diag_2 LIKE '250.%' THEN '250'
-            ELSE LEFT(REPLACE(diag_2, '.', ''), 3)
-        END as diag_2_clean,
-        
-        CASE 
-            WHEN diag_3 IS NULL OR diag_3 IN ('', '?', 'Unknown') THEN NULL
-            WHEN diag_3 LIKE 'V%' THEN 'V'
-            WHEN diag_3 LIKE 'E%' THEN 'E'
-            WHEN diag_3 = '250' OR diag_3 LIKE '250.%' THEN '250'
-            ELSE LEFT(REPLACE(diag_3, '.', ''), 3)
-        END as diag_3_clean
-    FROM diabetic_staging
-),
-categorized AS (
-    SELECT 
-        dp.encounter_id,
-        -- Optimized categorization function
-        dbo.fn_get_diagnosis_category(dp.diag_1_clean) as diag_1_category,
-        dbo.fn_get_diagnosis_category(dp.diag_2_clean) as diag_2_category,
-        dbo.fn_get_diagnosis_category(dp.diag_3_clean) as diag_3_category
-    FROM diagnosis_processing dp
-)
--- Single optimized update with efficient JOIN
-UPDATE ds WITH (TABLOCK)
-SET ds.diag_1_category = c.diag_1_category,
-    ds.diag_2_category = c.diag_2_category,
-    ds.diag_3_category = c.diag_3_category
-FROM diabetic_staging ds
-INNER JOIN categorized c ON ds.encounter_id = c.encounter_id;
 
 -- Optimized diagnosis categorization using CTEs instead of function with subquery
 WITH diagnosis_processing AS (
@@ -422,7 +383,7 @@ FROM diabetic_staging ds
 INNER JOIN categorized c ON ds.encounter_id = c.encounter_id;
 
 -- ========================================================================================================
--- SECTION 7: COMORBIDITY ASSESSMENT
+-- SECTION 7: COMPREHENSIVE COMORBIDITY ASSESSMENT WITH CHARLSON INDEX
 -- ========================================================================================================
 
 UPDATE diabetic_staging WITH (TABLOCK)
@@ -448,11 +409,49 @@ SET
         ELSE 0 
     END,
     
-    has_diabetes_primary = CASE WHEN diag_1_category = 'Diabetes' THEN 1 ELSE 0 END;
+    has_diabetes_primary = CASE WHEN diag_1_category = 'Diabetes' THEN 1 ELSE 0 END,
+    
+    -- Enhanced comorbidity assessments
+    has_mental_health = CASE 
+        WHEN diag_1_category = 'Mental Health' OR 
+             diag_2_category = 'Mental Health' OR 
+             diag_3_category = 'Mental Health' THEN 1 
+        ELSE 0 
+    END,
+    
+    has_hypertension = CASE 
+        WHEN diag_1 LIKE '401%' OR diag_1 LIKE '402%' OR diag_1 LIKE '403%' OR diag_1 LIKE '404%' OR diag_1 LIKE '405%' OR
+             diag_2 LIKE '401%' OR diag_2 LIKE '402%' OR diag_2 LIKE '403%' OR diag_2 LIKE '404%' OR diag_2 LIKE '405%' OR
+             diag_3 LIKE '401%' OR diag_3 LIKE '402%' OR diag_3 LIKE '403%' OR diag_3 LIKE '404%' OR diag_3 LIKE '405%'
+        THEN 1 ELSE 0 
+    END,
+    
+    has_obesity = CASE 
+        WHEN diag_1 LIKE '278.0%' OR diag_2 LIKE '278.0%' OR diag_3 LIKE '278.0%' OR
+             diag_1 LIKE '278.00%' OR diag_2 LIKE '278.00%' OR diag_3 LIKE '278.00%'
+        THEN 1 ELSE 0 
+    END,
+    
+    has_substance_abuse = CASE 
+        WHEN diag_1 LIKE '303%' OR diag_1 LIKE '304%' OR diag_1 LIKE '305%' OR
+             diag_2 LIKE '303%' OR diag_2 LIKE '304%' OR diag_2 LIKE '305%' OR
+             diag_3 LIKE '303%' OR diag_3 LIKE '304%' OR diag_3 LIKE '305%'
+        THEN 1 ELSE 0 
+    END;
 
--- Calculate total comorbidity burden
+-- Calculate comprehensive comorbidity burden and Charlson Index
 UPDATE diabetic_staging WITH (TABLOCK)
-SET comorbidity_count = has_cardiovascular + has_respiratory + has_kidney;
+SET 
+    comorbidity_count = has_cardiovascular + has_respiratory + has_kidney + 
+                       has_mental_health + has_hypertension + has_obesity + has_substance_abuse,
+                       
+    charlson_comorbidity_index = 
+        has_cardiovascular + 
+        has_respiratory + 
+        (has_kidney * 2) + 
+        (CASE WHEN diag_1_category = 'Neoplasm' OR diag_2_category = 'Neoplasm' OR diag_3_category = 'Neoplasm' THEN 2 ELSE 0 END) +
+        (has_substance_abuse * 1) +
+        1; -- Diabetes always gets 1 point in Charlson
 
 -- ========================================================================================================
 -- SECTION 8: REFERENCE DATA MAPPING
@@ -578,8 +577,69 @@ FROM diabetic_staging WITH (NOLOCK)
 GROUP BY payer_category
 ORDER BY readmission_rate DESC;
 
+-- Comprehensive comorbidity impact analysis
+SELECT 
+    'Comorbidity Analysis' as analysis_type,
+    CASE 
+        WHEN comorbidity_count = 0 THEN '0 - Diabetes Only'
+        WHEN comorbidity_count = 1 THEN '1 - Single Comorbidity'
+        WHEN comorbidity_count = 2 THEN '2 - Dual Comorbidity'
+        WHEN comorbidity_count >= 3 THEN '3+ - Multiple Comorbidities'
+    END as comorbidity_burden,
+    COUNT_BIG(*) as encounters,
+    SUM(CAST(readmitted_30_day AS BIGINT)) as readmissions,
+    CAST(ROUND(SUM(CAST(readmitted_30_day AS FLOAT)) * 100.0 / COUNT_BIG(*), 2) AS DECIMAL(5,2)) as readmission_rate,
+    SUM(CAST(readmitted_30_day AS BIGINT)) * 15000 as annual_cost_impact,
+    CAST(AVG(CAST(charlson_comorbidity_index AS FLOAT)) AS DECIMAL(4,1)) as avg_charlson_score
+FROM diabetic_staging WITH (NOLOCK)
+GROUP BY 
+    CASE 
+        WHEN comorbidity_count = 0 THEN '0 - Diabetes Only'
+        WHEN comorbidity_count = 1 THEN '1 - Single Comorbidity'
+        WHEN comorbidity_count = 2 THEN '2 - Dual Comorbidity'
+        WHEN comorbidity_count >= 3 THEN '3+ - Multiple Comorbidities'
+    END
+ORDER BY readmission_rate DESC;
+
+-- Specific comorbidity breakdown analysis
+SELECT 
+    'Specific Comorbidities' as analysis_type,
+    'Hypertension' as comorbidity_type,
+    SUM(has_hypertension) as patient_count,
+    CAST(SUM(has_hypertension) * 100.0 / COUNT_BIG(*) AS DECIMAL(5,2)) as prevalence_rate,
+    CAST(ROUND(AVG(CASE WHEN has_hypertension = 1 THEN CAST(readmitted_30_day AS FLOAT) END) * 100, 2) AS DECIMAL(5,2)) as readmission_rate_with_condition,
+    CAST(ROUND(AVG(CASE WHEN has_hypertension = 0 THEN CAST(readmitted_30_day AS FLOAT) END) * 100, 2) AS DECIMAL(5,2)) as readmission_rate_without_condition
+FROM diabetic_staging WITH (NOLOCK)
+UNION ALL
+SELECT 
+    'Specific Comorbidities',
+    'Cardiovascular',
+    SUM(has_cardiovascular),
+    CAST(SUM(has_cardiovascular) * 100.0 / COUNT_BIG(*) AS DECIMAL(5,2)),
+    CAST(ROUND(AVG(CASE WHEN has_cardiovascular = 1 THEN CAST(readmitted_30_day AS FLOAT) END) * 100, 2) AS DECIMAL(5,2)),
+    CAST(ROUND(AVG(CASE WHEN has_cardiovascular = 0 THEN CAST(readmitted_30_day AS FLOAT) END) * 100, 2) AS DECIMAL(5,2))
+FROM diabetic_staging WITH (NOLOCK)
+UNION ALL
+SELECT 
+    'Specific Comorbidities',
+    'Obesity',
+    SUM(has_obesity),
+    CAST(SUM(has_obesity) * 100.0 / COUNT_BIG(*) AS DECIMAL(5,2)),
+    CAST(ROUND(AVG(CASE WHEN has_obesity = 1 THEN CAST(readmitted_30_day AS FLOAT) END) * 100, 2) AS DECIMAL(5,2)),
+    CAST(ROUND(AVG(CASE WHEN has_obesity = 0 THEN CAST(readmitted_30_day AS FLOAT) END) * 100, 2) AS DECIMAL(5,2))
+FROM diabetic_staging WITH (NOLOCK)
+UNION ALL
+SELECT 
+    'Specific Comorbidities',
+    'Mental Health',
+    SUM(has_mental_health),
+    CAST(SUM(has_mental_health) * 100.0 / COUNT_BIG(*) AS DECIMAL(5,2)),
+    CAST(ROUND(AVG(CASE WHEN has_mental_health = 1 THEN CAST(readmitted_30_day AS FLOAT) END) * 100, 2) AS DECIMAL(5,2)),
+    CAST(ROUND(AVG(CASE WHEN has_mental_health = 0 THEN CAST(readmitted_30_day AS FLOAT) END) * 100, 2) AS DECIMAL(5,2))
+FROM diabetic_staging WITH (NOLOCK);
+
 -- ========================================================================================================
--- SECTION 10: TARGET IDENTIFICATION
+-- SECTION 10: TARGET IDENTIFICATION WITH ENHANCED COMORBIDITY INSIGHTS
 -- ========================================================================================================
 
 WITH base_stats AS (
@@ -592,12 +652,13 @@ WITH base_stats AS (
 ),
 segment_analysis AS (
     SELECT 
-        age, A1C_category, payer_category, admission_type_desc,
+        age, A1C_category, payer_category, admission_type_desc, comorbidity_count,
         COUNT_BIG(*) as encounters,
         SUM(CAST(readmitted_30_day AS BIGINT)) as readmissions,
-        CAST(ROUND(SUM(CAST(readmitted_30_day AS FLOAT)) * 100.0 / COUNT_BIG(*), 2) AS DECIMAL(5,2)) as readmission_rate
+        CAST(ROUND(SUM(CAST(readmitted_30_day AS FLOAT)) * 100.0 / COUNT_BIG(*), 2) AS DECIMAL(5,2)) as readmission_rate,
+        CAST(AVG(CAST(charlson_comorbidity_index AS FLOAT)) AS DECIMAL(4,1)) as avg_charlson_score
     FROM diabetic_staging WITH (NOLOCK)
-    GROUP BY age, A1C_category, payer_category, admission_type_desc
+    GROUP BY age, A1C_category, payer_category, admission_type_desc, comorbidity_count
     HAVING COUNT_BIG(*) >= 100 AND SUM(CAST(readmitted_30_day AS BIGINT)) >= 10
 ),
 financial_modeling AS (
@@ -613,14 +674,15 @@ financial_modeling AS (
 ),
 ranked_opportunities AS (
     SELECT *,
-        ROW_NUMBER() OVER (ORDER BY conservative_savings_15pct DESC, readmission_rate DESC) as priority_rank,
+        ROW_NUMBER() OVER (ORDER BY conservative_savings_15pct DESC, readmission_rate DESC, avg_charlson_score DESC) as priority_rank,
         CAST(conservative_savings_15pct * 100.0 / SUM(conservative_savings_15pct) OVER() AS DECIMAL(5,2)) as percent_portfolio_impact
     FROM financial_modeling fm
     WHERE fm.net_roi_conservative > 0
 )
--- Top 15 intervention targets
+-- Top 15 intervention targets with comorbidity insights
 SELECT 
     ro.priority_rank, ro.age as age_group, ro.A1C_category, ro.payer_category, ro.admission_type_desc,
+    ro.comorbidity_count, ro.avg_charlson_score,
     FORMAT(ro.encounters, 'N0') as target_population,
     FORMAT(ro.readmissions, 'N0') as annual_readmissions,
     CONCAT(ro.readmission_rate, '%') as readmission_rate,
@@ -633,6 +695,18 @@ FROM ranked_opportunities ro
 WHERE ro.priority_rank <= 15
 ORDER BY ro.priority_rank
 OPTION (MAXDOP 8, OPTIMIZE FOR UNKNOWN);
+
+-- Emergency Cardiovascular Program Pilot Analysis (Enhanced with Comorbidity Data)
+SELECT 
+    'Emergency Cardiovascular Program' as pilot_program,     
+    FORMAT(COUNT(*), 'N0') as target_population,     
+    FORMAT(SUM(CAST(ds.readmitted_30_day AS INT)), 'N0') as current_readmissions,     
+    FORMAT(ROUND(SUM(CAST(ds.readmitted_30_day AS INT)) * 0.15 * 15000, 0), 'C0') as savings_potential_15pct_reduction,
+    CAST(AVG(CAST(ds.comorbidity_count AS FLOAT)) AS DECIMAL(4,1)) as avg_comorbidities,
+    CAST(AVG(CAST(ds.charlson_comorbidity_index AS FLOAT)) AS DECIMAL(4,1)) as avg_charlson_score,
+    CAST(SUM(ds.has_hypertension) * 100.0 / COUNT(*) AS DECIMAL(5,2)) as hypertension_prevalence_pct
+FROM diabetic_staging ds 
+WHERE ds.admission_type_desc = 'Emergency' AND ds.has_cardiovascular = 1;
 
 -- ========================================================================================================
 -- SECTION 11: PERFORMANCE MONITORING
@@ -706,7 +780,8 @@ BEGIN
         -- CTE-based batch processing for better optimization
         WITH batch_target AS (
             SELECT TOP (@batch_size) encounter_id,
-                   (has_cardiovascular + has_respiratory + has_kidney) as calculated_comorbidity_count
+                   (has_cardiovascular + has_respiratory + has_kidney + has_mental_health + 
+                    has_hypertension + has_obesity + has_substance_abuse) as calculated_comorbidity_count
             FROM diabetic_staging 
             WHERE comorbidity_count IS NULL
         )
@@ -738,7 +813,8 @@ SELECT
     FORMAT(COUNT_BIG(*), 'N0') as total_encounters,
     FORMAT(SUM(CAST(readmitted_30_day AS BIGINT)), 'N0') as total_readmissions,
     CAST(ROUND(AVG(CAST(readmitted_30_day AS FLOAT)) * 100, 2) AS DECIMAL(5,2)) as avg_readmission_rate,
-    FORMAT(SUM(CAST(readmitted_30_day AS BIGINT)) * 15000, 'C0') as total_annual_cost
+    FORMAT(SUM(CAST(readmitted_30_day AS BIGINT)) * 15000, 'C0') as total_annual_cost,
+    CAST(AVG(CAST(comorbidity_count AS FLOAT)) AS DECIMAL(4,1)) as avg_comorbidities
 FROM diabetic_staging WITH (NOLOCK)
 UNION ALL
 SELECT 
@@ -746,7 +822,8 @@ SELECT
     FORMAT(COUNT_BIG(*), 'N0'),
     FORMAT(SUM(CAST(readmitted_30_day AS BIGINT)), 'N0'),
     CAST(ROUND(AVG(CAST(readmitted_30_day AS FLOAT)) * 100, 2) AS DECIMAL(5,2)),
-    FORMAT(SUM(CAST(readmitted_30_day AS BIGINT)) * 15000, 'C0')
+    FORMAT(SUM(CAST(readmitted_30_day AS BIGINT)) * 15000, 'C0'),
+    CAST(AVG(CAST(comorbidity_count AS FLOAT)) AS DECIMAL(4,1))
 FROM diabetic_staging WITH (NOLOCK)
 WHERE comorbidity_count >= 2 AND A1C_category = 'Not Tested'
 OPTION (MAXDOP 4);
@@ -757,11 +834,13 @@ SELECT
     admission_type_desc,
     payer_category,
     A1C_category,
+    comorbidity_count,
     COUNT_BIG(*) as volume,
     CAST(ROUND(AVG(CAST(readmitted_30_day AS FLOAT)) * 100, 2) AS DECIMAL(5,2)) as readmission_rate,
-    SUM(CAST(readmitted_30_day AS BIGINT)) * 15000 as financial_impact
+    SUM(CAST(readmitted_30_day AS BIGINT)) * 15000 as financial_impact,
+    CAST(AVG(CAST(charlson_comorbidity_index AS FLOAT)) AS DECIMAL(4,1)) as avg_charlson_score
 FROM diabetic_staging
-GROUP BY admission_type_desc, payer_category, A1C_category
+GROUP BY admission_type_desc, payer_category, A1C_category, comorbidity_count
 HAVING COUNT_BIG(*) >= 50;
 
 -- ========================================================================================================
@@ -773,10 +852,10 @@ SET STATISTICS IO ON;
 SET STATISTICS TIME ON;
 
 -- Test query performance on key analytical queries
-SELECT 'Performance Test: Age Analysis' as test_name;
-SELECT age, COUNT_BIG(*), AVG(CAST(readmitted_30_day AS FLOAT))
+SELECT 'Performance Test: Age Analysis with Comorbidities' as test_name;
+SELECT age, comorbidity_count, COUNT_BIG(*), AVG(CAST(readmitted_30_day AS FLOAT)), AVG(CAST(charlson_comorbidity_index AS FLOAT))
 FROM diabetic_staging WITH (NOLOCK)
-GROUP BY age
+GROUP BY age, comorbidity_count
 OPTION (MAXDOP 4);
 
 -- Monitor index usage and efficiency (CTE version eliminates implicit subqueries)
@@ -817,15 +896,3 @@ ORDER BY total_reads DESC;
 
 SET STATISTICS IO OFF;
 SET STATISTICS TIME OFF;
-
--- ========================================================================================================
--- END ANALYSIS
--- ========================================================================================================
-
- 
-
-
-
--- ========================================================================================================
--- END
--- ========================================================================================================
