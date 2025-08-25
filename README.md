@@ -27,6 +27,40 @@ By targeting the top 15 patient segments identified through this analysis, River
 
 ## Insights Deep Dive
 
+# A1C Testing Gaps
+
+- 83% of patients lacked an A1C test, and this group showed the highest 30-day readmission rate (11.4%).
+
+- These patients represent 75% of all readmissions, making missing lab data a strong risk marker.
+
+# Admission Type
+
+Emergency admissions accounted for 55% of all readmissions, with an 11.5% rate.
+
+Suggests most returns are driven by acute, potentially unmanaged conditions at first presentation.
+
+# Age Distribution
+
+Patients 20–30 years old had the highest readmission rate (14.2%), but older patients (>70) contributed the largest share of costs due to higher volumes and longer LOS.
+
+Indicates younger adults are disproportionately high-risk, while older adults drive total spend.
+
+# Payer Group
+
+Medicaid and Self-Pay groups showed elevated readmission rates (13–14%) compared to Medicare and Commercial.
+
+Financial exposure is magnified since Medicaid/Self-Pay patients may lack follow-up care access.
+
+# Comorbidities & Clinical Risk
+
+Patients with 2+ comorbidities (cardiovascular, respiratory, renal) had readmission rates >15%.
+
+Cardiovascular diagnoses in particular were strongly predictive of returns.
+
+# Medication Management
+
+- Insulin or multi-drug changes were associated with higher readmission rates, highlighting transition-of-care risks.
+
 
 ## Recommendations
 
