@@ -21,6 +21,9 @@ To support this initiative, I’m partnering with the Chief Medical Officer and 
 
 ## Executive Summary
 
+Diabetic readmissions at Riverbend Medical Center pose both a clinical and financial challenge. Across ~100K encounters, the 30-day readmission rate is ~11%, representing >$170M in annual costs at $15K per readmission episode. Most readmissions are clustered in a few high-risk cohorts — patients without A1C testing, emergency admissions, younger adult diabetics, and certain payer groups (notably Medicaid and Self-Pay). These concentrations indicate both data quality gaps (missing labs) and clinical process gaps (unmanaged acute conditions) that drive unnecessary utilization.
+
+By targeting the top 15 patient segments identified through this analysis, Riverbend could prevent an estimated 1,800–2,500 readmission episodes annually, yielding $25–40M in potential savings under value-based contracts.
 
 ## Insights Deep Dive
 
