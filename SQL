@@ -25,7 +25,7 @@ SELECT *
 FROM diabetic_staging ds;
 
 -- Data quality assessment: Check for duplicate encounters
-SELECT 
+SELECT
     ds.encounter_id, 
     COUNT(*) AS duplicate_count
 FROM diabetic_staging ds
