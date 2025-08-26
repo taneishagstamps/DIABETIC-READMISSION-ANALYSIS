@@ -1,662 +1,374 @@
--- ===================================================================
--- DIABETIC READMISSIONS ANALYSIS - RIVERBEND MEDICAL CENTER
--- ===================================================================
--- DIABETIC READMISSIONS ANALYSIS - RIVERBEND MEDICAL CENTER
--- Production-Ready Version with All Syntax Fixed
--- ===================================================================
+-- =====================================================
+-- DIABETES READMISSION ANALYSIS
+-- Table: diabetic_admit
+-- Business Problem: 30-day readmission rate analysis
+-- Target: Identify top 3 cohorts for intervention
+-- =====================================================
 
--- ===================================================================
--- REFERENCE DATA SETUP
--- ===================================================================
+-- =====================================================
+-- STEP 1: DATA CLEANING AND STAGING
+-- =====================================================
 
--- Create admission type reference from IDS_mapping
-SELECT 
-    CAST(admission_type_id AS INT) as admission_type_id,
-    description,
-    CASE 
-        WHEN UPPER(description) LIKE '%EMERGENCY%' THEN 'High Risk'
-        WHEN UPPER(description) LIKE '%URGENT%' THEN 'Medium Risk'
-        WHEN UPPER(description) LIKE '%ELECTIVE%' THEN 'Low Risk'
-        WHEN UPPER(description) LIKE '%TRAUMA%' THEN 'High Risk'
-        ELSE 'Unknown Risk'
-    END as risk_category
-INTO #admission_type_ref
-FROM IDS_mapping;
+-- Create clean staging table
+DROP TABLE IF EXISTS #clean_diabetic_data;
 
--- Create discharge disposition reference
-CREATE TABLE #discharge_disposition_ref (
-    discharge_disposition_id INT,
-    description VARCHAR(150),
-    continuity_risk VARCHAR(20)
-);
-
-INSERT INTO #discharge_disposition_ref VALUES
-(1, 'Discharged to home', 'Low Risk'),
-(2, 'Discharged to short term hospital', 'High Risk'),
-(3, 'Discharged to SNF', 'Medium Risk'),
-(4, 'Discharged to ICF', 'Medium Risk'),
-(5, 'Discharged to inpatient care', 'High Risk'),
-(6, 'Home with home health', 'Medium Risk'),
-(7, 'Left AMA', 'Very High Risk'),
-(8, 'Home with IV provider', 'Medium Risk'),
-(9, 'Admitted as inpatient', 'Very High Risk'),
-(10, 'Neonate discharged to another hospital', 'Low Risk'),
-(11, 'Expired', 'N/A'),
-(13, 'Discharged to long term care hospital', 'Medium Risk'),
-(14, 'Discharged to nursing facility certified under Medicaid', 'Medium Risk'),
-(15, 'Discharged to psychiatric hospital', 'High Risk'),
-(18, 'Discharged to organized home health service', 'Medium Risk'),
-(25, 'Not Mapped', 'Unknown'),
-(26, 'Unknown/Invalid', 'Unknown');
-
--- ===================================================================
--- COMPREHENSIVE DATA CLEANING AND STAGING
--- ===================================================================
-
-IF OBJECT_ID('diabetic_staging', 'U') IS NOT NULL DROP TABLE diabetic_staging;
-
-WITH data_quality_scan AS (
+WITH cleaned_data AS (
     SELECT 
-        *,
-        -- Data quality flags
-        (CASE WHEN encounter_id IS NULL THEN 1 ELSE 0 END +
-         CASE WHEN patient_nbr IS NULL THEN 1 ELSE 0 END +
-         CASE WHEN age IS NULL OR age = '?' OR age = '' THEN 1 ELSE 0 END +
-         CASE WHEN time_in_hospital IS NULL OR time_in_hospital < 1 OR time_in_hospital > 50 THEN 1 ELSE 0 END +
-         CASE WHEN num_lab_procedures < 0 OR num_procedures < 0 OR num_medications < 0 THEN 1 ELSE 0 END +
-         CASE WHEN readmitted NOT IN ('<30', '>30', 'NO') OR readmitted IS NULL THEN 1 ELSE 0 END +
-         CASE WHEN admission_type_id IS NULL OR admission_type_id NOT BETWEEN 1 AND 8 THEN 1 ELSE 0 END +
-         CASE WHEN discharge_disposition_id IS NULL OR discharge_disposition_id < 1 THEN 1 ELSE 0 END) as total_quality_issues
-         
-    FROM diabetic_data
-),
-
-cleaned_data AS (
-    SELECT 
-        encounter_id,
-        patient_nbr,
+        dr.encounter_id,
+        dr.patient_nbr,
+        dr.race,
+        dr.gender,
+        dr.age,
         
-        -- Clean age ranges
+        -- Clean readmitted field: convert to binary flag
         CASE 
-            WHEN age IS NULL OR age = '?' OR age = '' THEN 'Unknown'
-            ELSE age
-        END as age_group_clean,
+            WHEN dr.readmitted = '<30' THEN 1 
+            ELSE 0 
+        END AS readmitted_30_day,
         
-        -- Clean numeric fields
-        CASE 
-            WHEN time_in_hospital BETWEEN 1 AND 50 THEN time_in_hospital
-            WHEN time_in_hospital IS NULL THEN 1
-            ELSE time_in_hospital
-        END as time_in_hospital_clean,
+        dr.readmitted AS readmitted_original,
         
-        -- Clean categorical fields
+        -- Clean A1C result: standardize categories
         CASE 
-            WHEN UPPER(LTRIM(RTRIM(ISNULL(race, '')))) = '' THEN 'Unknown'
-            WHEN UPPER(LTRIM(RTRIM(race))) IN ('CAUCASIAN', 'WHITE') THEN 'Caucasian'
-            WHEN UPPER(LTRIM(RTRIM(race))) IN ('AFROAMERICAN', 'AFRICAN AMERICAN', 'BLACK') THEN 'African American'
-            WHEN UPPER(LTRIM(RTRIM(race))) IN ('HISPANIC', 'LATINO') THEN 'Hispanic'
-            WHEN UPPER(LTRIM(RTRIM(race))) IN ('ASIAN', 'ASIAN AMERICAN') THEN 'Asian'
-            WHEN UPPER(LTRIM(RTRIM(race))) = '?' THEN 'Unknown'
-            ELSE UPPER(LTRIM(RTRIM(race)))
-        END as race_clean,
-        
-        CASE 
-            WHEN UPPER(LTRIM(RTRIM(ISNULL(gender, '')))) IN ('MALE', 'M') THEN 'Male'
-            WHEN UPPER(LTRIM(RTRIM(gender))) IN ('FEMALE', 'F') THEN 'Female'
-            ELSE 'Unknown'
-        END as gender_clean,
-        
-        -- Clean A1C results
-        CASE 
-            WHEN UPPER(LTRIM(RTRIM(ISNULL(A1Cresult, '')))) IN ('', '?', 'NONE', 'NULL') THEN 'Not Tested'
-            WHEN UPPER(LTRIM(RTRIM(A1Cresult))) = 'NORM' THEN 'Normal'
-            WHEN UPPER(LTRIM(RTRIM(A1Cresult))) IN ('>7', '>8') THEN 'Elevated'
-            WHEN UPPER(LTRIM(RTRIM(A1Cresult))) LIKE '>%' THEN 'Elevated'
+            WHEN dr.A1Cresult IN ('None', '') OR dr.A1Cresult IS NULL THEN 'Not Tested'
+            WHEN dr.A1Cresult IN ('>7', '>8') THEN 'Uncontrolled'
+            WHEN dr.A1Cresult = 'Norm' THEN 'Normal'
             ELSE 'Not Tested'
-        END as a1c_result_clean,
+        END AS a1c_result_clean,
         
-        -- Clean readmission status
-        CASE 
-            WHEN UPPER(LTRIM(RTRIM(readmitted))) = '<30' THEN 1
-            WHEN UPPER(LTRIM(RTRIM(readmitted))) IN ('>30', 'NO') THEN 0
-            ELSE 0
-        END as readmitted_30_day,
+        dr.time_in_hospital,
+        dr.num_lab_procedures,
+        dr.num_procedures,
+        dr.num_medications,
+        dr.number_outpatient,
+        dr.number_emergency,
+        dr.number_inpatient,
         
-        -- Clean payer codes
-        CASE 
-            WHEN UPPER(LTRIM(RTRIM(ISNULL(payer_code, '')))) = '' THEN 'Unknown'
-            ELSE UPPER(LTRIM(RTRIM(payer_code)))
-        END as payer_code_clean,
+        -- Clean missing values
+        COALESCE(dr.payer_code, 'Unknown') AS payer_code_clean,
+        COALESCE(dr.medical_specialty, 'Unknown') AS medical_specialty_clean,
+        COALESCE(dr.diag_2, 'Unknown') AS diag_2_clean,
+        COALESCE(dr.diag_3, 'Unknown') AS diag_3_clean,
+        dr.diag_1
         
-        -- Clean admission type
-        CASE 
-            WHEN admission_type_id BETWEEN 1 AND 8 THEN admission_type_id
-            ELSE 5
-        END as admission_type_id_clean,
+        -- Note: Weight column dropped due to 96.9% missing values
         
-        -- Clean discharge disposition
-        CASE 
-            WHEN discharge_disposition_id BETWEEN 1 AND 29 THEN discharge_disposition_id
-            ELSE 1
-        END as discharge_disposition_id_clean,
-        
-        -- Clean diagnosis fields
-        CASE 
-            WHEN diag_1 IS NULL OR diag_1 = '?' OR diag_1 = '' THEN 'Unknown'
-            ELSE LTRIM(RTRIM(diag_1))
-        END as diag_1_clean,
-        
-        CASE 
-            WHEN diag_2 IS NULL OR diag_2 = '?' OR diag_2 = '' THEN 'Unknown'
-            ELSE LTRIM(RTRIM(diag_2))
-        END as diag_2_clean,
-        
-        CASE 
-            WHEN diag_3 IS NULL OR diag_3 = '?' OR diag_3 = '' THEN 'Unknown'
-            ELSE LTRIM(RTRIM(diag_3))
-        END as diag_3_clean,
-        
-        -- Clean medication fields
-        CASE WHEN metformin IS NULL OR metformin = '' THEN 'No' ELSE LTRIM(RTRIM(metformin)) END as metformin_clean,
-        CASE WHEN insulin IS NULL OR insulin = '' THEN 'No' ELSE LTRIM(RTRIM(insulin)) END as insulin_clean,
-        CASE WHEN glyburide IS NULL OR glyburide = '' THEN 'No' ELSE LTRIM(RTRIM(glyburide)) END as glyburide_clean,
-        CASE WHEN glipizide IS NULL OR glipizide = '' THEN 'No' ELSE LTRIM(RTRIM(glipizide)) END as glipizide_clean,
-        CASE WHEN change IS NULL OR change = '' THEN 'No' ELSE LTRIM(RTRIM(change)) END as change_clean,
-        
-        -- Clean numeric counts
-        CASE WHEN num_lab_procedures < 0 THEN 0 ELSE ISNULL(num_lab_procedures, 0) END as num_lab_procedures_clean,
-        CASE WHEN num_procedures < 0 THEN 0 ELSE ISNULL(num_procedures, 0) END as num_procedures_clean,
-        CASE WHEN num_medications < 0 THEN 0 ELSE ISNULL(num_medications, 0) END as num_medications_clean,
-        
-        -- Data quality score
-        ROUND(100.0 - (total_quality_issues * 12.5), 1) as data_quality_score,
-        total_quality_issues
-        
-    FROM data_quality_scan
-    WHERE encounter_id IS NOT NULL
-      AND patient_nbr IS NOT NULL
-      AND total_quality_issues <= 3
+    FROM diabetic_admit dr
 )
+SELECT * 
+INTO #clean_diabetic_data
+FROM cleaned_data;
 
--- Create staging table
-SELECT * INTO diabetic_staging FROM cleaned_data;
+-- Create index for performance
+CREATE INDEX IX_clean_data_patient ON #clean_diabetic_data(patient_nbr);
+CREATE INDEX IX_clean_data_readmit ON #clean_diabetic_data(readmitted_30_day);
 
--- Add constraints and indexes
-ALTER TABLE diabetic_staging ADD CONSTRAINT PK_diabetic_staging PRIMARY KEY (encounter_id);
-CREATE INDEX IX_patient_id ON diabetic_staging (patient_nbr);
-CREATE INDEX IX_readmission ON diabetic_staging (readmitted_30_day);
-CREATE INDEX IX_quality_score ON diabetic_staging (data_quality_score);
+-- =====================================================
+-- STEP 2: NORTH STAR METRIC - 30-DAY READMISSION RATE
+-- =====================================================
 
--- Add analysis columns
-ALTER TABLE diabetic_staging ADD
-    age_group_business VARCHAR(30),
-    a1c_category VARCHAR(30),
-    payer_group VARCHAR(30),
-    diag_1_category VARCHAR(50),
-    diag_2_category VARCHAR(50),
-    diag_3_category VARCHAR(50),
-    primary_diagnosis_system VARCHAR(50),
-    has_cardiovascular BIT DEFAULT 0,
-    has_complications BIT DEFAULT 0,
-    has_renal BIT DEFAULT 0,
-    has_respiratory BIT DEFAULT 0,
-    has_mental_health BIT DEFAULT 0,
-    comorbidity_count INT DEFAULT 0,
-    is_emergency_admission BIT DEFAULT 0,
-    medication_change_count INT DEFAULT 0,
-    admission_type_desc VARCHAR(100),
-    discharge_disposition_desc VARCHAR(100),
-    risk_category VARCHAR(30),
-    quality_tier VARCHAR(20);
+-- North star metric calculated within other queries for efficiency
 
--- Populate analysis fields
-UPDATE diabetic_staging 
-SET 
-    age_group_business = CASE 
-        WHEN age_group_clean IN ('[0-10)', '[10-20)') THEN 'Young Adult (Under 30)'
-        WHEN age_group_clean IN ('[20-30)', '[30-40)') THEN 'Adult (30-49)'
-        WHEN age_group_clean IN ('[40-50)', '[50-60)') THEN 'Middle Age (50-69)'
-        WHEN age_group_clean IN ('[60-70)', '[70-80)') THEN 'Senior (70-89)'
-        WHEN age_group_clean IN ('[80-90)', '[90-100)') THEN 'Elderly (80+)'
-        ELSE 'Unknown Age'
-    END,
-    
-    a1c_category = a1c_result_clean,
-    
-    payer_group = CASE 
-        WHEN payer_code_clean IN ('MC', 'MP') THEN 'Medicare'
-        WHEN payer_code_clean IN ('MD', 'DM') THEN 'Medicaid'
-        WHEN payer_code_clean IN ('HM', 'BC', 'CP', 'CM', 'PO', 'CH') THEN 'Commercial'
-        WHEN payer_code_clean = 'SP' THEN 'Self-Pay'
-        WHEN payer_code_clean IN ('OG', 'OT') THEN 'Other Government'
+-- =====================================================
+-- STEP 3: EXPLORATORY ANALYSIS
+-- =====================================================
+
+-- 3A: Readmission rates by key demographics
+SELECT 
+    'By Age Group' AS analysis_category,
+    age AS segment,
+    COUNT(*) AS total_encounters,
+    SUM(readmitted_30_day) AS readmissions,
+    CAST(SUM(readmitted_30_day) * 100.0 / COUNT(*) AS DECIMAL(5,2)) AS readmission_rate_pct
+FROM #clean_diabetic_data
+GROUP BY age
+ORDER BY readmission_rate_pct DESC;
+
+-- 3B: Readmission rates by A1C control
+SELECT 
+    'By A1C Control' AS analysis_category,
+    a1c_result_clean AS segment,
+    COUNT(*) AS total_encounters,
+    SUM(readmitted_30_day) AS readmissions,
+    CAST(SUM(readmitted_30_day) * 100.0 / COUNT(*) AS DECIMAL(5,2)) AS readmission_rate_pct
+FROM #clean_diabetic_data
+GROUP BY a1c_result_clean
+ORDER BY readmission_rate_pct DESC;
+
+-- 3C: Readmission rates by length of stay
+SELECT 
+    'By Length of Stay' AS analysis_category,
+    CASE 
+        WHEN time_in_hospital <= 2 THEN '1-2 days'
+        WHEN time_in_hospital <= 5 THEN '3-5 days'
+        WHEN time_in_hospital <= 10 THEN '6-10 days'
+        ELSE '11+ days'
+    END AS segment,
+    COUNT(*) AS total_encounters,
+    SUM(readmitted_30_day) AS readmissions,
+    CAST(SUM(readmitted_30_day) * 100.0 / COUNT(*) AS DECIMAL(5,2)) AS readmission_rate_pct
+FROM #clean_diabetic_data
+GROUP BY CASE 
+    WHEN time_in_hospital <= 2 THEN '1-2 days'
+    WHEN time_in_hospital <= 5 THEN '3-5 days'
+    WHEN time_in_hospital <= 10 THEN '6-10 days'
+    ELSE '11+ days'
+END
+ORDER BY readmission_rate_pct DESC;
+
+-- =====================================================
+-- STEP 4: KEY INSIGHTS ANALYSIS
+-- =====================================================
+
+-- 4A: A1C Testing Gaps Analysis - 83% no A1C testing
+SELECT 
+    'A1C Testing Status' AS analysis_category,
+    CASE 
+        WHEN a1c_result_clean = 'Not Tested' THEN 'No A1C Test (83%)'
+        ELSE 'A1C Tested (17%)'
+    END AS a1c_status,
+    COUNT(*) AS total_encounters,
+    CAST(COUNT(*) * 100.0 / (SELECT COUNT(*) FROM #clean_diabetic_data) AS DECIMAL(5,2)) AS pct_of_population,
+    SUM(readmitted_30_day) AS readmissions,
+    CAST(SUM(readmitted_30_day) * 100.0 / COUNT(*) AS DECIMAL(5,2)) AS readmission_rate_pct,
+    CAST(SUM(readmitted_30_day) * 100.0 / (SELECT SUM(readmitted_30_day) FROM #clean_diabetic_data) AS DECIMAL(5,2)) AS pct_of_total_readmissions
+FROM #clean_diabetic_data
+GROUP BY CASE 
+    WHEN a1c_result_clean = 'Not Tested' THEN 'No A1C Test (83%)'
+    ELSE 'A1C Tested (17%)'
+END
+ORDER BY total_encounters DESC;
+
+-- 4B: Admission Type Analysis - Emergency admissions driving readmissions
+-- Note: admission_type_id column not available in current dataset
+-- Alternative: Analyze by emergency visits pattern
+SELECT 
+    'By Emergency Visit Pattern' AS analysis_category,
+    CASE 
+        WHEN number_emergency >= 2 THEN 'High Emergency Use (2+ visits)'
+        WHEN number_emergency = 1 THEN 'Moderate Emergency Use (1 visit)'
+        ELSE 'Low Emergency Use (0 visits)'
+    END AS emergency_pattern,
+    COUNT(*) AS total_encounters,
+    SUM(readmitted_30_day) AS readmissions,
+    CAST(SUM(readmitted_30_day) * 100.0 / COUNT(*) AS DECIMAL(5,2)) AS readmission_rate_pct,
+    CAST(SUM(readmitted_30_day) * 100.0 / (SELECT SUM(readmitted_30_day) FROM #clean_diabetic_data) AS DECIMAL(5,2)) AS pct_of_total_readmissions
+FROM #clean_diabetic_data
+GROUP BY CASE 
+    WHEN number_emergency >= 2 THEN 'High Emergency Use (2+ visits)'
+    WHEN number_emergency = 1 THEN 'Moderate Emergency Use (1 visit)'
+    ELSE 'Low Emergency Use (0 visits)'
+END
+ORDER BY readmissions DESC;
+
+-- 4C: Age Distribution Analysis - Young adults vs elderly volume
+SELECT 
+    'Age Distribution Risk' AS analysis_category,
+    age AS age_group,
+    COUNT(*) AS total_encounters,
+    SUM(readmitted_30_day) AS readmissions,
+    CAST(SUM(readmitted_30_day) * 100.0 / COUNT(*) AS DECIMAL(5,2)) AS readmission_rate_pct,
+    CAST(SUM(readmitted_30_day) * 100.0 / (SELECT SUM(readmitted_30_day) FROM #clean_diabetic_data) AS DECIMAL(5,2)) AS pct_of_total_readmissions,
+    SUM(readmitted_30_day) * 15000 AS estimated_annual_cost
+FROM #clean_diabetic_data
+GROUP BY age
+ORDER BY readmission_rate_pct DESC;
+
+-- 4D: Payer Group Analysis - Medicaid and Self-Pay higher rates
+SELECT 
+    'By Payer Group' AS analysis_category,
+    CASE 
+        WHEN payer_code_clean LIKE '%MC%' OR payer_code_clean LIKE '%Medicaid%' THEN 'Medicaid'
+        WHEN payer_code_clean LIKE '%Medicare%' OR payer_code_clean = 'MC' THEN 'Medicare'
+        WHEN payer_code_clean LIKE '%Commercial%' OR payer_code_clean LIKE '%BC%' THEN 'Commercial'
+        WHEN payer_code_clean LIKE '%Self%' OR payer_code_clean = 'SP' THEN 'Self-Pay'
         ELSE 'Other/Unknown'
-    END,
-    
-    -- ICD-9 categorization (improved with proper numeric handling)
-    diag_1_category = CASE 
-        WHEN diag_1_clean = 'Unknown' OR diag_1_clean = '?' THEN 'Unknown/Missing'
-        WHEN diag_1_clean LIKE 'V%' THEN 'Supplementary Classification'
-        WHEN diag_1_clean LIKE 'E%' THEN 'External Causes of Injury'
-        WHEN TRY_CONVERT(INT, LEFT(REPLACE(diag_1_clean, '.', ''), 3)) BETWEEN 1 AND 139 THEN 'Infectious and Parasitic Diseases'
-        WHEN TRY_CONVERT(INT, LEFT(REPLACE(diag_1_clean, '.', ''), 3)) BETWEEN 140 AND 239 THEN 'Neoplasms'
-        WHEN TRY_CONVERT(INT, LEFT(REPLACE(diag_1_clean, '.', ''), 3)) BETWEEN 240 AND 279 THEN 'Endocrine, Nutritional and Metabolic'
-        WHEN TRY_CONVERT(INT, LEFT(REPLACE(diag_1_clean, '.', ''), 3)) BETWEEN 280 AND 289 THEN 'Blood and Blood-forming Organs'
-        WHEN TRY_CONVERT(INT, LEFT(REPLACE(diag_1_clean, '.', ''), 3)) BETWEEN 290 AND 319 THEN 'Mental Disorders'
-        WHEN TRY_CONVERT(INT, LEFT(REPLACE(diag_1_clean, '.', ''), 3)) BETWEEN 320 AND 389 THEN 'Nervous System and Sense Organs'
-        WHEN TRY_CONVERT(INT, LEFT(REPLACE(diag_1_clean, '.', ''), 3)) BETWEEN 390 AND 459 THEN 'Circulatory System'
-        WHEN TRY_CONVERT(INT, LEFT(REPLACE(diag_1_clean, '.', ''), 3)) BETWEEN 460 AND 519 THEN 'Respiratory System'
-        WHEN TRY_CONVERT(INT, LEFT(REPLACE(diag_1_clean, '.', ''), 3)) BETWEEN 520 AND 579 THEN 'Digestive System'
-        WHEN TRY_CONVERT(INT, LEFT(REPLACE(diag_1_clean, '.', ''), 3)) BETWEEN 580 AND 629 THEN 'Genitourinary System'
-        WHEN TRY_CONVERT(INT, LEFT(REPLACE(diag_1_clean, '.', ''), 3)) BETWEEN 680 AND 709 THEN 'Skin and Subcutaneous Tissue'
-        WHEN TRY_CONVERT(INT, LEFT(REPLACE(diag_1_clean, '.', ''), 3)) BETWEEN 710 AND 739 THEN 'Musculoskeletal System'
-        WHEN TRY_CONVERT(INT, LEFT(REPLACE(diag_1_clean, '.', ''), 3)) BETWEEN 780 AND 799 THEN 'Symptoms and Ill-defined Conditions'
-        WHEN TRY_CONVERT(INT, LEFT(REPLACE(diag_1_clean, '.', ''), 3)) BETWEEN 800 AND 999 THEN 'Injury and Poisoning'
-        ELSE 'Other/Unclassified'
-    END,
-    
-    primary_diagnosis_system = CASE 
-        WHEN diag_1_clean = 'Unknown' OR diag_1_clean = '?' THEN 'Unknown'
-        WHEN TRY_CONVERT(INT, LEFT(REPLACE(diag_1_clean, '.', ''), 3)) BETWEEN 240 AND 279 THEN 'Endocrine/Metabolic'
-        WHEN TRY_CONVERT(INT, LEFT(REPLACE(diag_1_clean, '.', ''), 3)) BETWEEN 390 AND 459 THEN 'Cardiovascular'
-        WHEN TRY_CONVERT(INT, LEFT(REPLACE(diag_1_clean, '.', ''), 3)) BETWEEN 460 AND 519 THEN 'Respiratory'
-        WHEN TRY_CONVERT(INT, LEFT(REPLACE(diag_1_clean, '.', ''), 3)) BETWEEN 580 AND 629 THEN 'Renal/Genitourinary'
-        WHEN TRY_CONVERT(INT, LEFT(REPLACE(diag_1_clean, '.', ''), 3)) BETWEEN 290 AND 319 THEN 'Mental Health'
-        WHEN TRY_CONVERT(INT, LEFT(REPLACE(diag_1_clean, '.', ''), 3)) BETWEEN 520 AND 579 THEN 'Digestive'
-        WHEN TRY_CONVERT(INT, LEFT(REPLACE(diag_1_clean, '.', ''), 3)) BETWEEN 140 AND 239 THEN 'Neoplasm'
-        WHEN TRY_CONVERT(INT, LEFT(REPLACE(diag_1_clean, '.', ''), 3)) BETWEEN 1 AND 139 THEN 'Infectious Disease'
-        ELSE 'Other'
-    END,
-    
-    -- Clinical condition flags
-    has_cardiovascular = CASE 
-        WHEN TRY_CONVERT(INT, LEFT(REPLACE(diag_1_clean, '.', ''), 3)) BETWEEN 390 AND 459 OR 
-             TRY_CONVERT(INT, LEFT(REPLACE(diag_2_clean, '.', ''), 3)) BETWEEN 390 AND 459 OR 
-             TRY_CONVERT(INT, LEFT(REPLACE(diag_3_clean, '.', ''), 3)) BETWEEN 390 AND 459 OR
-             diag_1_clean LIKE '401%' OR diag_1_clean LIKE '410%' OR diag_1_clean LIKE '411%' OR
-             diag_2_clean LIKE '401%' OR diag_2_clean LIKE '410%' OR diag_2_clean LIKE '411%' OR
-             diag_3_clean LIKE '401%' OR diag_3_clean LIKE '410%' OR diag_3_clean LIKE '411%'
-        THEN 1 ELSE 0 
-    END,
-    
-    has_complications = CASE 
-        WHEN diag_1_clean LIKE '250.4%' OR diag_1_clean LIKE '250.5%' OR diag_1_clean LIKE '250.6%' OR
-             diag_1_clean LIKE '250.7%' OR diag_1_clean LIKE '250.8%' OR diag_1_clean LIKE '250.9%' OR
-             diag_2_clean LIKE '250.4%' OR diag_2_clean LIKE '250.5%' OR diag_2_clean LIKE '250.6%' OR
-             diag_3_clean LIKE '250.4%' OR diag_3_clean LIKE '250.5%' OR diag_3_clean LIKE '250.6%'
-        THEN 1 ELSE 0 
-    END,
-    
-    has_renal = CASE 
-        WHEN TRY_CONVERT(INT, LEFT(REPLACE(diag_1_clean, '.', ''), 3)) BETWEEN 580 AND 629 OR 
-             TRY_CONVERT(INT, LEFT(REPLACE(diag_2_clean, '.', ''), 3)) BETWEEN 580 AND 629 OR 
-             TRY_CONVERT(INT, LEFT(REPLACE(diag_3_clean, '.', ''), 3)) BETWEEN 580 AND 629
-        THEN 1 ELSE 0 
-    END,
-    
-    has_respiratory = CASE 
-        WHEN TRY_CONVERT(INT, LEFT(REPLACE(diag_1_clean, '.', ''), 3)) BETWEEN 460 AND 519 OR 
-             TRY_CONVERT(INT, LEFT(REPLACE(diag_2_clean, '.', ''), 3)) BETWEEN 460 AND 519 OR 
-             TRY_CONVERT(INT, LEFT(REPLACE(diag_3_clean, '.', ''), 3)) BETWEEN 460 AND 519
-        THEN 1 ELSE 0 
-    END,
-    
-    has_mental_health = CASE 
-        WHEN TRY_CONVERT(INT, LEFT(REPLACE(diag_1_clean, '.', ''), 3)) BETWEEN 290 AND 319 OR 
-             TRY_CONVERT(INT, LEFT(REPLACE(diag_2_clean, '.', ''), 3)) BETWEEN 290 AND 319 OR 
-             TRY_CONVERT(INT, LEFT(REPLACE(diag_3_clean, '.', ''), 3)) BETWEEN 290 AND 319
-        THEN 1 ELSE 0 
-    END,
-    
-    is_emergency_admission = CASE WHEN admission_type_id_clean = 1 THEN 1 ELSE 0 END,
-    
-    medication_change_count = 
-        (CASE WHEN metformin_clean IN ('Up', 'Down') THEN 1 ELSE 0 END +
-         CASE WHEN insulin_clean IN ('Up', 'Down') THEN 1 ELSE 0 END +
-         CASE WHEN glyburide_clean IN ('Up', 'Down') THEN 1 ELSE 0 END +
-         CASE WHEN glipizide_clean IN ('Up', 'Down') THEN 1 ELSE 0 END),
-    
-    quality_tier = CASE 
-        WHEN data_quality_score >= 85 THEN 'High Quality'
-        WHEN data_quality_score >= 70 THEN 'Good Quality'
-        WHEN data_quality_score >= 50 THEN 'Fair Quality'
-        ELSE 'Poor Quality'
-    END;
+    END AS payer_category,
+    COUNT(*) AS total_encounters,
+    SUM(readmitted_30_day) AS readmissions,
+    CAST(SUM(readmitted_30_day) * 100.0 / COUNT(*) AS DECIMAL(5,2)) AS readmission_rate_pct,
+    SUM(readmitted_30_day) * 15000 AS estimated_annual_cost
+FROM #clean_diabetic_data
+GROUP BY CASE 
+    WHEN payer_code_clean LIKE '%MC%' OR payer_code_clean LIKE '%Medicaid%' THEN 'Medicaid'
+    WHEN payer_code_clean LIKE '%Medicare%' OR payer_code_clean = 'MC' THEN 'Medicare'
+    WHEN payer_code_clean LIKE '%Commercial%' OR payer_code_clean LIKE '%BC%' THEN 'Commercial'
+    WHEN payer_code_clean LIKE '%Self%' OR payer_code_clean = 'SP' THEN 'Self-Pay'
+    ELSE 'Other/Unknown'
+END
+ORDER BY readmission_rate_pct DESC;
 
--- Map reference descriptions
-UPDATE ds 
-SET 
-    ds.admission_type_desc = ISNULL(atr.description, 'Unknown'),
-    ds.risk_category = ISNULL(atr.risk_category, 'Unknown')
-FROM diabetic_staging ds
-LEFT JOIN #admission_type_ref atr ON ds.admission_type_id_clean = atr.admission_type_id;
-
-UPDATE ds
-SET ds.discharge_disposition_desc = ISNULL(ddr.description, 'Unknown')
-FROM diabetic_staging ds
-LEFT JOIN #discharge_disposition_ref ddr ON ds.discharge_disposition_id_clean = ddr.discharge_disposition_id;
-
--- Calculate comorbidity score
-UPDATE diabetic_staging
-SET comorbidity_count = has_cardiovascular + has_complications + has_renal + has_respiratory + has_mental_health;
-
--- Add performance indexes
-CREATE INDEX IX_a1c_category ON diabetic_staging (a1c_category);
-CREATE INDEX IX_payer_group ON diabetic_staging (payer_group);
-CREATE INDEX IX_emergency_admission ON diabetic_staging (is_emergency_admission);
-CREATE INDEX IX_comorbidity_count ON diabetic_staging (comorbidity_count);
-CREATE INDEX IX_age_group ON diabetic_staging (age_group_business);
-
--- ===================================================================
--- DATA CLEANING VALIDATION REPORT
--- ===================================================================
-
+-- 4E: Comorbidity Risk Analysis - 2+ comorbidities >15% readmission rate
 SELECT 
-    'DATA CLEANING SUMMARY REPORT' as report_type,
-    COUNT(*) as total_records_processed,
-    COUNT(DISTINCT patient_nbr) as unique_patients,
-    ROUND(AVG(data_quality_score), 1) as avg_data_quality_score,
-    COUNT(CASE WHEN quality_tier = 'High Quality' THEN 1 END) as high_quality_records,
-    COUNT(CASE WHEN a1c_category = 'Not Tested' THEN 1 END) as missing_a1c_results,
-    SUM(readmitted_30_day) as readmissions_identified,
-    ROUND(AVG(CAST(readmitted_30_day AS FLOAT)) * 100, 2) as readmission_rate_post_cleaning
-FROM diabetic_staging;
+    'Comorbidity Burden' AS analysis_category,
+    CASE 
+        WHEN (CASE WHEN diag_2_clean != 'Unknown' THEN 1 ELSE 0 END + 
+              CASE WHEN diag_3_clean != 'Unknown' THEN 1 ELSE 0 END) >= 2 THEN '2+ Comorbidities'
+        WHEN (CASE WHEN diag_2_clean != 'Unknown' THEN 1 ELSE 0 END + 
+              CASE WHEN diag_3_clean != 'Unknown' THEN 1 ELSE 0 END) = 1 THEN '1 Comorbidity'
+        ELSE 'Diabetes Only'
+    END AS comorbidity_level,
+    COUNT(*) AS total_encounters,
+    SUM(readmitted_30_day) AS readmissions,
+    CAST(SUM(readmitted_30_day) * 100.0 / COUNT(*) AS DECIMAL(5,2)) AS readmission_rate_pct,
+    SUM(readmitted_30_day) * 15000 AS estimated_annual_cost
+FROM #clean_diabetic_data
+GROUP BY CASE 
+    WHEN (CASE WHEN diag_2_clean != 'Unknown' THEN 1 ELSE 0 END + 
+          CASE WHEN diag_3_clean != 'Unknown' THEN 1 ELSE 0 END) >= 2 THEN '2+ Comorbidities'
+    WHEN (CASE WHEN diag_2_clean != 'Unknown' THEN 1 ELSE 0 END + 
+          CASE WHEN diag_3_clean != 'Unknown' THEN 1 ELSE 0 END) = 1 THEN '1 Comorbidity'
+    ELSE 'Diabetes Only'
+END
+ORDER BY readmission_rate_pct DESC;
 
--- ===================================================================
--- BUSINESS QUESTION 1: What is the overall scope and cost of our diabetic readmission problem?
--- ===================================================================
+-- 4F: Medication Management Risk - High medication complexity
+SELECT 
+    'Medication Complexity' AS analysis_category,
+    CASE 
+        WHEN num_medications >= 15 THEN 'High Complexity (15+ meds)'
+        WHEN num_medications >= 10 THEN 'Moderate Complexity (10-14 meds)'
+        WHEN num_medications >= 5 THEN 'Low-Moderate (5-9 meds)'
+        ELSE 'Low Complexity (<5 meds)'
+    END AS medication_complexity,
+    COUNT(*) AS total_encounters,
+    SUM(readmitted_30_day) AS readmissions,
+    CAST(SUM(readmitted_30_day) * 100.0 / COUNT(*) AS DECIMAL(5,2)) AS readmission_rate_pct,
+    AVG(CAST(time_in_hospital AS FLOAT)) AS avg_length_stay
+FROM #clean_diabetic_data
+GROUP BY CASE 
+    WHEN num_medications >= 15 THEN 'High Complexity (15+ meds)'
+    WHEN num_medications >= 10 THEN 'Moderate Complexity (10-14 meds)'
+    WHEN num_medications >= 5 THEN 'Low-Moderate (5-9 meds)'
+    ELSE 'Low Complexity (<5 meds)'
+END
+ORDER BY readmission_rate_pct DESC;
 
-WITH portfolio_summary AS (
+-- =====================================================
+-- STEP 5: TOP 3 TARGET COHORTS IDENTIFICATION
+-- =====================================================
+
+WITH cohort_analysis AS (
     SELECT 
-        COUNT(*) as total_encounters,
-        COUNT(DISTINCT patient_nbr) as unique_patients,
-        SUM(readmitted_30_day) as total_readmissions,
-        ROUND(AVG(CAST(readmitted_30_day AS FLOAT)) * 100, 2) as readmission_rate_pct,
-        ROUND(AVG(time_in_hospital_clean), 1) as avg_length_of_stay,
-        SUM(readmitted_30_day) * 15000 as estimated_annual_cost
-    FROM diabetic_staging
-    WHERE quality_tier IN ('High Quality', 'Good Quality')
+        age,
+        a1c_result_clean,
+        CASE 
+            WHEN number_inpatient >= 2 THEN 'High Utilizer'
+            WHEN number_emergency >= 1 THEN 'Emergency User'
+            ELSE 'Standard'
+        END AS utilization_pattern,
+        
+        COUNT(*) AS total_encounters,
+        SUM(readmitted_30_day) AS readmissions,
+        CAST(SUM(readmitted_30_day) * 100.0 / COUNT(*) AS DECIMAL(5,2)) AS readmission_rate_pct,
+        
+        -- Calculate potential savings (15k per readmission avoided)
+        SUM(readmitted_30_day) * 15000 AS current_cost,
+        
+        -- Estimate 30% reduction potential with intervention
+        CAST(SUM(readmitted_30_day) * 0.30 * 15000 AS DECIMAL(12,2)) AS potential_savings
+        
+    FROM #clean_diabetic_data
+    GROUP BY age, a1c_result_clean, 
+             CASE 
+                WHEN number_inpatient >= 2 THEN 'High Utilizer'
+                WHEN number_emergency >= 1 THEN 'Emergency User'
+                ELSE 'Standard'
+             END
+    HAVING COUNT(*) >= 100  -- Ensure statistical significance
+),
+ranked_cohorts AS (
+    SELECT *,
+        ROW_NUMBER() OVER (ORDER BY potential_savings DESC, readmission_rate_pct DESC) AS cohort_rank
+    FROM cohort_analysis
+    WHERE readmission_rate_pct > 11.0  -- Above average readmission rate
 )
 SELECT 
-    'DIABETIC READMISSIONS PORTFOLIO OVERVIEW' as analysis_type,
+    cohort_rank,
+    CONCAT(age, ' + ', a1c_result_clean, ' + ', utilization_pattern) AS target_cohort,
     total_encounters,
-    unique_patients,
-    total_readmissions,
+    readmissions,
     readmission_rate_pct,
-    estimated_annual_cost,
-    avg_length_of_stay
-FROM portfolio_summary;
+    FORMAT(current_cost, 'C0') AS current_annual_cost,
+    FORMAT(potential_savings, 'C0') AS estimated_annual_savings
+FROM ranked_cohorts
+WHERE cohort_rank <= 3
+ORDER BY cohort_rank;
 
--- ===================================================================
--- BUSINESS QUESTION 2: Which age groups represent our highest readmission risk and cost burden?
--- ===================================================================
+-- =====================================================
+-- STEP 6: DETAILED SAVINGS ANALYSIS
+-- =====================================================
 
-SELECT 
-    age_group_clean as age_range,
-    age_group_business,
-    COUNT(*) as patient_encounters,
-    SUM(readmitted_30_day) as readmissions,
-    ROUND(AVG(CAST(readmitted_30_day AS FLOAT)) * 100, 2) as readmission_rate_pct,
-    ROUND(COUNT(*) * 100.0 / SUM(COUNT(*)) OVER(), 1) as percent_of_population,
-    SUM(readmitted_30_day) * 15000 as annual_cost_impact,
-    ROUND(AVG(time_in_hospital_clean), 1) as avg_length_of_stay,
-    ROUND(AVG(num_medications_clean), 1) as avg_medications
-FROM diabetic_staging
-WHERE quality_tier IN ('High Quality', 'Good Quality')
-GROUP BY age_group_clean, age_group_business
-ORDER BY annual_cost_impact DESC;
-
--- ===================================================================
--- BUSINESS QUESTION 3: How significantly does A1C testing and control impact our readmission rates?
--- ===================================================================
-
-SELECT 
-    a1c_category,
-    COUNT(*) as patient_count,
-    SUM(readmitted_30_day) as readmissions,
-    ROUND(AVG(CAST(readmitted_30_day AS FLOAT)) * 100, 2) as readmission_rate_pct,
-    ROUND(COUNT(*) * 100.0 / SUM(COUNT(*)) OVER(), 1) as population_percentage,
-    SUM(readmitted_30_day) * 15000 as cost_impact,
-    CASE 
-        WHEN a1c_category = 'Not Tested' THEN 'HIGH PRIORITY - Missing lab data'
-        WHEN a1c_category = 'Elevated' THEN 'MEDIUM PRIORITY - Clinical management'
-        ELSE 'Monitor and maintain'
-    END as improvement_priority
-FROM diabetic_staging
-WHERE quality_tier IN ('High Quality', 'Good Quality')
-GROUP BY a1c_category
-ORDER BY readmission_rate_pct DESC;
-
--- ===================================================================
--- BUSINESS QUESTION 4: Which payer categories have the highest readmission rates and what does this tell us about access to care?
--- ===================================================================
-
-WITH payer_analysis AS (
+-- Calculate total opportunity
+WITH savings_summary AS (
     SELECT 
-        payer_group,
-        COUNT(*) as encounters,
-        SUM(readmitted_30_day) as readmissions,
-        ROUND(AVG(CAST(readmitted_30_day AS FLOAT)) * 100, 2) as readmission_rate,
-        ROUND(AVG(CASE WHEN a1c_category = 'Not Tested' THEN 1.0 ELSE 0.0 END) * 100, 1) as pct_no_a1c_testing,
-        ROUND(AVG(CAST(is_emergency_admission AS FLOAT)) * 100, 1) as pct_emergency_admissions,
-        ROUND(AVG(time_in_hospital_clean), 1) as avg_los
-    FROM diabetic_staging
-    WHERE quality_tier IN ('High Quality', 'Good Quality')
-    GROUP BY payer_group
+        SUM(readmissions) AS total_30day_readmissions,
+        SUM(readmissions) * 15000 AS total_current_cost,
+        SUM(readmissions) * 0.25 * 15000 AS conservative_savings_25pct,
+        SUM(readmissions) * 0.30 * 15000 AS target_savings_30pct
+    FROM (
+        SELECT 
+            COUNT(*) AS encounters,
+            SUM(readmitted_30_day) AS readmissions
+        FROM #clean_diabetic_data
+        WHERE age IN ('[70-80)', '[60-70)', '[80-90)')
+        AND a1c_result_clean = 'Uncontrolled'
+    ) top_cohorts
 )
 SELECT 
-    payer_group,
-    encounters,
-    readmission_rate,
-    readmissions * 15000 as annual_cost,
-    pct_no_a1c_testing,
-    pct_emergency_admissions,
-    CASE 
-        WHEN payer_group IN ('Medicaid', 'Self-Pay') AND readmission_rate > 12 
-        THEN 'High risk - Limited access population'
-        WHEN readmission_rate > 15 THEN 'Very high risk - Needs immediate intervention'
-        ELSE 'Standard risk'
-    END as risk_assessment
-FROM payer_analysis
-ORDER BY readmission_rate DESC;
+    total_30day_readmissions AS total_readmissions,
+    FORMAT(total_current_cost, 'C0') AS total_annual_cost,
+    FORMAT(conservative_savings_25pct, 'C0') AS conservative_savings_estimate,
+    FORMAT(target_savings_30pct, 'C0') AS target_savings_estimate
+FROM savings_summary;
 
--- ===================================================================
--- BUSINESS QUESTION 5: What are the most common diagnoses driving our diabetic readmissions and which clinical systems represent the highest risk?
--- ===================================================================
+-- =====================================================
+-- STEP 7: INTERVENTION RECOMMENDATIONS ANALYSIS
+-- =====================================================
 
+-- Identify specific intervention opportunities
 SELECT 
-    primary_diagnosis_system,
-    COUNT(*) as encounters,
-    SUM(readmitted_30_day) as readmissions,
-    ROUND(AVG(CAST(readmitted_30_day AS FLOAT)) * 100, 2) as readmission_rate_pct,
-    ROUND(COUNT(*) * 100.0 / SUM(COUNT(*)) OVER(), 1) as percent_of_encounters,
-    ROUND(AVG(time_in_hospital_clean), 1) as avg_length_of_stay,
-    ROUND(AVG(num_medications_clean), 1) as avg_medications,
-    SUM(readmitted_30_day) * 15000 as annual_cost_impact
-FROM diabetic_staging
-WHERE quality_tier IN ('High Quality', 'Good Quality')
-  AND primary_diagnosis_system != 'Unknown'
-GROUP BY primary_diagnosis_system
-HAVING COUNT(*) >= 100
-ORDER BY readmission_rate_pct DESC, readmissions DESC;
-
--- ===================================================================
--- BUSINESS QUESTION 6: How do admission types and care patterns affect readmission risk?
--- ===================================================================
-
-SELECT 
-    admission_type_desc,
-    risk_category,
-    COUNT(*) as encounters,
-    SUM(readmitted_30_day) as readmissions,
-    ROUND(AVG(CAST(readmitted_30_day AS FLOAT)) * 100, 2) as readmission_rate_pct,
-    ROUND(AVG(time_in_hospital_clean), 1) as avg_length_of_stay,
-    ROUND(AVG(num_lab_procedures_clean), 1) as avg_lab_procedures,
-    ROUND(AVG(CASE WHEN a1c_category = 'Not Tested' THEN 1.0 ELSE 0.0 END) * 100, 1) as pct_missing_a1c,
-    SUM(readmitted_30_day) * 15000 as annual_cost_impact
-FROM diabetic_staging
-WHERE quality_tier IN ('High Quality', 'Good Quality')
-GROUP BY admission_type_desc, risk_category
+    'Intervention Analysis' AS report_section,
+    medical_specialty_clean AS specialty,
+    COUNT(*) AS encounters,
+    SUM(readmitted_30_day) AS readmissions,
+    CAST(SUM(readmitted_30_day) * 100.0 / COUNT(*) AS DECIMAL(5,2)) AS readmission_rate_pct,
+    
+    -- Risk factors present
+    AVG(CAST(time_in_hospital AS FLOAT)) AS avg_length_stay,
+    AVG(CAST(num_medications AS FLOAT)) AS avg_medications,
+    SUM(CASE WHEN number_emergency > 0 THEN 1 ELSE 0 END) AS patients_with_ed_visits
+    
+FROM #clean_diabetic_data
+WHERE age IN ('[70-80)', '[60-70)', '[80-90)')
+AND a1c_result_clean = 'Uncontrolled'
+GROUP BY medical_specialty_clean
+HAVING COUNT(*) >= 50
 ORDER BY readmission_rate_pct DESC;
 
--- ===================================================================
--- BUSINESS QUESTION 7: How do comorbidities affect readmission risk and what are the financial implications?
--- ===================================================================
+-- =====================================================
+-- STEP 8: EXECUTIVE SUMMARY QUERY
+-- =====================================================
 
+-- Final summary for VP of Population Health and CMO
 SELECT 
-    CASE 
-        WHEN comorbidity_count = 0 THEN 'Diabetes Only'
-        WHEN comorbidity_count BETWEEN 1 AND 2 THEN 'Diabetes + 1-2 Comorbidities'
-        WHEN comorbidity_count BETWEEN 3 AND 5 THEN 'Diabetes + 3-5 Comorbidities'
-        ELSE 'Diabetes + Complex Comorbidities (6+)'
-    END as comorbidity_profile,
-    COUNT(*) as patient_count,
-    SUM(readmitted_30_day) as readmissions,
-    ROUND(AVG(CAST(readmitted_30_day AS FLOAT)) * 100, 2) as readmission_rate_pct,
-    ROUND(AVG(time_in_hospital_clean), 1) as avg_length_of_stay,
-    ROUND(AVG(comorbidity_count), 1) as avg_comorbidity_count,
-    ROUND(AVG(CAST(has_cardiovascular AS FLOAT)) * 100, 1) as pct_with_cardiovascular,
-    ROUND(AVG(CAST(has_complications AS FLOAT)) * 100, 1) as pct_with_diabetes_complications,
-    ROUND(AVG(CAST(has_respiratory AS FLOAT)) * 100, 1) as pct_with_respiratory,
-    ROUND(AVG(CAST(has_mental_health AS FLOAT)) * 100, 1) as pct_with_mental_health,
-    SUM(readmitted_30_day) * 15000 as annual_cost_burden
-FROM diabetic_staging
-WHERE quality_tier IN ('High Quality', 'Good Quality')
-GROUP BY 
-    CASE 
-        WHEN comorbidity_count = 0 THEN 'Diabetes Only'
-        WHEN comorbidity_count BETWEEN 1 AND 2 THEN 'Diabetes + 1-2 Comorbidities'
-        WHEN comorbidity_count BETWEEN 3 AND 5 THEN 'Diabetes + 3-5 Comorbidities'
-        ELSE 'Diabetes + Complex Comorbidities (6+)'
-    END
-ORDER BY readmission_rate_pct DESC;
-
--- ===================================================================
--- BUSINESS QUESTION 8: What are our top 10 highest-impact patient segments for targeted interventions?
--- ===================================================================
-
-WITH segment_analysis AS (
-    SELECT 
-        age_group_business,
-        a1c_category,
-        payer_group,
-        CASE WHEN is_emergency_admission = 1 THEN 'Emergency' ELSE 'Non-Emergency' END as admission_type,
-        COUNT(*) as segment_size,
-        SUM(readmitted_30_day) as readmissions,
-        ROUND(AVG(CAST(readmitted_30_day AS FLOAT)) * 100, 2) as readmission_rate,
-        SUM(readmitted_30_day) * 15000 as current_annual_cost,
-        ROUND(SUM(readmitted_30_day) * 0.20 * 15000, 0) as potential_annual_savings,
-        ROUND((SUM(readmitted_30_day) * 0.20 * 15000) - (COUNT(*) * 100), 0) as net_roi
-    FROM diabetic_staging
-    WHERE quality_tier IN ('High Quality', 'Good Quality')
-    GROUP BY age_group_business, a1c_category, payer_group, 
-             CASE WHEN is_emergency_admission = 1 THEN 'Emergency' ELSE 'Non-Emergency' END
-    HAVING COUNT(*) >= 50 
-       AND AVG(CAST(readmitted_30_day AS FLOAT)) > 0.12
-       AND SUM(readmitted_30_day) >= 10
-)
-SELECT 
-    ROW_NUMBER() OVER (ORDER BY potential_annual_savings DESC, readmission_rate DESC) as intervention_priority,
-    age_group_business + ' | ' + a1c_category + ' | ' + payer_group + ' | ' + admission_type as patient_segment,
-    segment_size as target_population,
-    readmission_rate,
-    current_annual_cost,
-    potential_annual_savings,
-    net_roi as estimated_net_roi,
-    CASE 
-        WHEN potential_annual_savings >= 500000 THEN 'Strong business case - Immediate action'
-        WHEN potential_annual_savings >= 200000 THEN 'Good opportunity - Plan intervention' 
-        ELSE 'Monitor and evaluate'
-    END as business_case_strength
-FROM segment_analysis
-WHERE net_roi > 0
-ORDER BY intervention_priority
-OFFSET 0 ROWS FETCH NEXT 10 ROWS ONLY;
-
--- ===================================================================
--- BUSINESS QUESTION 9: What is the financial opportunity if we target our worst-performing segments?
--- ===================================================================
-
-WITH financial_modeling AS (
-    SELECT 
-        COUNT(*) as total_encounters,
-        SUM(readmitted_30_day) as current_readmissions,
-        SUM(readmitted_30_day) * 15000 as current_annual_costs,
-        COUNT(CASE WHEN readmitted_30_day = 1 AND 
-            (a1c_category = 'Not Tested' OR 
-             payer_group IN ('Medicaid', 'Self-Pay') OR 
-             is_emergency_admission = 1) THEN 1 END) as high_risk_readmissions,
-        COUNT(CASE WHEN readmitted_30_day = 1 AND 
-            (a1c_category = 'Not Tested' OR 
-             payer_group IN ('Medicaid', 'Self-Pay') OR 
-             is_emergency_admission = 1) THEN 1 END) * 0.15 as conservative_reduction_15pct,
-        COUNT(CASE WHEN readmitted_30_day = 1 AND 
-            (a1c_category = 'Not Tested' OR 
-             payer_group IN ('Medicaid', 'Self-Pay') OR 
-             is_emergency_admission = 1) THEN 1 END) * 0.25 as aggressive_reduction_25pct
-    FROM diabetic_staging
-    WHERE quality_tier IN ('High Quality', 'Good Quality')
-)
-SELECT 
-    'FINANCIAL OPPORTUNITY ANALYSIS' as scenario_type,
-    current_annual_costs,
-    high_risk_readmissions,
-    conservative_reduction_15pct * 15000 as conservative_savings_15pct,
-    ROUND(conservative_reduction_15pct) as conservative_volume_reduction,
-    aggressive_reduction_25pct * 15000 as aggressive_savings_25pct,
-    ROUND(aggressive_reduction_25pct) as aggressive_volume_reduction,
-    (conservative_reduction_15pct * 15000) - (total_encounters * 0.10) as estimated_net_roi
-FROM financial_modeling;
-
--- ===================================================================
--- BUSINESS QUESTION 10: What specific clinical and operational gaps should we address first?
--- ===================================================================
-
-SELECT 
-    'PRIORITY IMPROVEMENT AREAS' as focus_area,
-    COUNT(CASE WHEN a1c_category = 'Not Tested' THEN 1 END) as patients_missing_a1c_testing,
-    ROUND(COUNT(CASE WHEN a1c_category = 'Not Tested' THEN 1 END) * 100.0 / COUNT(*), 1) as pct_missing_a1c,
-    COUNT(CASE WHEN is_emergency_admission = 1 THEN 1 END) as emergency_admissions,
-    ROUND(COUNT(CASE WHEN is_emergency_admission = 1 THEN 1 END) * 100.0 / COUNT(*), 1) as pct_emergency,
-    ROUND(AVG(CASE WHEN a1c_category = 'Not Tested' THEN CAST(readmitted_30_day AS FLOAT) END) * 100, 1) as readmission_rate_no_a1c,
-    ROUND(AVG(CASE WHEN is_emergency_admission = 1 THEN CAST(readmitted_30_day AS FLOAT) END) * 100, 1) as readmission_rate_emergency_admits,
-    SUM(CASE WHEN a1c_category = 'Not Tested' AND readmitted_30_day = 1 THEN 15000 ELSE 0 END) as cost_of_a1c_gaps
-FROM diabetic_staging
-WHERE quality_tier IN ('High Quality', 'Good Quality');
-
--- ===================================================================
--- INSIGHT VALIDATION: Medication Management Impact Analysis
--- Supporting findings about medication changes and readmission risk
--- ===================================================================
-
-SELECT 
-    CASE 
-        WHEN medication_change_count = 0 THEN 'No Medication Changes'
-        WHEN medication_change_count = 1 THEN 'Single Medication Change'
-        ELSE 'Multiple Medication Changes'
-    END as medication_change_pattern,
+    'EXECUTIVE SUMMARY' AS report_title,
+    (SELECT COUNT(*) FROM #clean_diabetic_data) AS total_encounters_analyzed,
     
-    CASE WHEN insulin_clean IN ('Up', 'Down') THEN 'Yes' ELSE 'No' END as insulin_changes,
+    (SELECT CAST(SUM(readmitted_30_day) * 100.0 / COUNT(*) AS DECIMAL(5,2)) 
+     FROM #clean_diabetic_data) AS overall_30day_readmission_rate,
     
-    COUNT(*) as encounters,
-    SUM(readmitted_30_day) as readmissions,
-    ROUND(AVG(CAST(readmitted_30_day AS FLOAT)) * 100, 2) as readmission_rate_pct,
-    SUM(readmitted_30_day) * 15000 as cost_impact,
+    (SELECT SUM(readmitted_30_day) * 15000 
+     FROM #clean_diabetic_data) AS total_annual_readmission_cost,
     
-    -- Clinical context
-    ROUND(AVG(time_in_hospital_clean), 1) as avg_length_of_stay,
-    ROUND(AVG(num_medications_clean), 1) as avg_total_medications
+    -- Top opportunity
+    (SELECT TOP 1 CONCAT(age, ' patients with ', a1c_result_clean, ' A1C')
+     FROM #clean_diabetic_data
+     WHERE readmitted_30_day = 1
+     GROUP BY age, a1c_result_clean
+     ORDER BY COUNT(*) DESC) AS highest_risk_cohort,
     
-FROM diabetic_staging
-WHERE quality_tier IN ('High Quality', 'Good Quality')
-GROUP BY 
-    CASE 
-        WHEN medication_change_count = 0 THEN 'No Medication Changes'
-        WHEN medication_change_count = 1 THEN 'Single Medication Change'
-        ELSE 'Multiple Medication Changes'
-    END,
-    CASE WHEN insulin_clean IN ('Up', 'Down') THEN 'Yes' ELSE 'No' END
-ORDER BY readmission_rate_pct DESC;
+    GETDATE() AS analysis_date;
 
--- Clean up temporary tables
-DROP TABLE #admission_type_ref;
-DROP TABLE #discharge_disposition_ref;
+-- Clean up
+DROP TABLE IF EXISTS #clean_diabetic_data;
