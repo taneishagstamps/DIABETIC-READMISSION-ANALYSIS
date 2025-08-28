@@ -43,6 +43,9 @@ By targeting the top 15 patient segments identified through this analysis, River
 
 - Patients aged 20–30 years had the highest readmission rate (14.2%), even higher than elderly groups. However, patients aged 70+ contributed the largest share of overall readmission costs because of higher encounter volumes and longer lengths of stay.
 - Younger adults may have poorer adherence to disease management, less stable access to care, or psychosocial barriers (e.g., employment conflicts, insurance churn). Older adults, while slightly less likely to be readmitted on a percentage basis, still exert the largest absolute financial burden.
+
+<img width="1632" height="480" alt="Financial Impact Overview" src="https://github.com/user-attachments/assets/2fc1465c-22b4-4f29-ac3c-ae6b504bf161" />
+
   
 ### Payer Group
 
