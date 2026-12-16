@@ -1,100 +1,121 @@
 # Readmission Prediction & Cost Savings: Driving Better Outcomes for Diabetic Populations
 
-## **Table of Contents**
-[Project Background and Overview](https://github.com/taneishagstamps/DIABETIC-READMISSION-ANALYSIS/blob/main/README.md#table-of-contents)
-
-[Executive Summary](https://github.com/taneishagstamps/DIABETIC-READMISSION-ANALYSIS/blob/main/README.md#executive-summary)
-
-[Insights Deep Dive](https://github.com/taneishagstamps/DIABETIC-READMISSION-ANALYSIS/blob/main/README.md#insights-deep-dive)
-
-[Recommendations](https://github.com/taneishagstamps/DIABETIC-READMISSION-ANALYSIS/blob/main/README.md#recommendations)
-
-[Clarifying Questions, Assumptions, and Caveats](https://github.com/taneishagstamps/DIABETIC-READMISSION-ANALYSIS/blob/main/README.md#clarifying-questions-assumptions-and-caveats)
-
+**Tools:** SQL (SQLite), Python (pandas)
 
 ## Project Background and Overview
 
-Riverbend Medical Center is a regional health system focused on improving outcomes for patients with chronic conditions through population health initiatives and value-based care strategies. As part of their effort to reduce avoidable hospital utilization, leadership at Riverbend became increasingly concerned about the clinical and financial impact of 30-day readmissions among diabetic inpatients. These unplanned returns not only disrupt continuity of care but also pose significant challenges under their risk-based contracts.
+Riverbend Medical Center is a mock regional health system focused on improving outcomes for patients with chronic conditions through population health and value-based care. Leadership wanted to understand the clinical and financial impact of 30-day readmissions among diabetic inpatients, which disrupt continuity of care and add risk under value-based contracts.
 
-To support this initiative, I’m partnering with the Chief Medical Officer and VP of Population Health to conduct an analysis of diabetic readmissions across the system. My focus is on identifying patterns in readmission rates and volumes by patient age, A1C control status, admission type, and payer category. The goal is to surface high-risk cohorts that could benefit from targeted intervention programs and to estimate the financial opportunity of reducing preventable readmissions.
+Working as the analyst for the Chief Medical Officer and VP of Population Health, I analyzed diabetic readmissions by A1C testing, admission type, age, comorbidities and payer to find high-risk groups for targeted programs and to estimate the financial opportunity of reducing preventable readmissions.
 
+The analysis uses a public dataset (see [Data](#data)), so Riverbend is a framing for the case study, not a real organization.
 
 ## Executive Summary
 
-Diabetic readmissions at Riverbend Medical Center pose both a clinical and financial challenge. Across ~100K encounters, the 30-day readmission rate is ~11%, representing >$170M in annual costs at $15K per readmission episode. Most readmissions are clustered in a few high-risk cohorts — patients without A1C testing, emergency admissions, younger adult diabetics, and certain payer groups (notably Medicaid and Self-Pay). These concentrations indicate both data quality gaps (missing labs) and clinical process gaps (unmanaged acute conditions) that drive unnecessary utilization.
+Across 101,766 diabetic inpatient encounters from 130 US hospitals (1999–2008), the 30-day readmission rate is **11.2%**: 11,357 readmissions, or about **$170M over 10 years** at $15K each (about $17M a year).
 
-By targeting the top 15 patient segments identified through this analysis, Riverbend could prevent an estimated 1,800–2,500 readmission episodes annually, yielding $25–40M in potential savings under value-based contracts.
+The clearest gap is A1C testing: **83% of encounters had no A1C test**, and that group accounts for **85% of readmissions**, readmitting at 11.4% vs 9.8% for tested patients.
+
+A program aimed at three priority cohorts (about 5,200 discharges a year) that cut their readmissions by 25% would prevent about **156 readmissions and save $2.3M a year**. At an assumed $250 per enrolled patient, that is $1.0M in net savings (about **79% ROI**), and the program breaks even at up to about **$446 per patient**.
 
 ## Insights Deep Dive
 
 ### A1C Testing Gaps
-
-- 83% of all diabetic encounters had no A1C test on record, and these patients showed a 30-day readmission rate of 11.4%. While this rate is only modestly higher than the overall average (~11%), the size of the group means it drives over 75% of all readmissions in the dataset.
-- The absence of A1C testing is not random — it likely signals process breakdowns at admission (ED, inpatient intake) and may correlate with patients who are less consistently engaged in chronic disease management. The inability to track glycemic control in real-time hampers care teams’ ability to adjust treatment appropriately.
-- This represents both a data quality issue and a clinical risk marker. Missing labs should be viewed as a high-risk signal, not simply as “unknown.”
+- 83.3% of encounters had no A1C test on record. They readmitted at 11.4%, compared with 9.8% for patients who were tested, and they make up 85.2% of all readmissions.
+- Tested patients had lower rates whatever the result (9.7%–10.1%), so the test itself, and the attention that comes with it, may matter more than the value.
+- Missing labs should be treated as a risk signal, not just "unknown."
 
 ### Admission Type
+- Emergency admissions readmitted at 11.5% and account for 54.8% of readmissions, compared with 10.4% for elective admissions.
+- Many diabetic patients enter in crisis, which points to gaps in outpatient follow-up.
 
-- Emergency admissions accounted for the largest proportion of readmissions, with an 11.5% readmission rate and contributing to more than half of the total volume of return visits.
-- This indicates that many diabetic patients enter the hospital system in crisis mode, likely due to unmanaged chronic conditions, poor outpatient follow-up, or socioeconomic barriers. The ED is functioning as the entry point for ongoing disease management rather than a true safety net.
-- Interventions focused on emergency admission workflows — such as standardized lab orders, diabetes-specific discharge bundles, and referrals to outpatient care — could directly reduce unnecessary returns.
+### Age
+- Ages 20–29 had the highest rate (14.2%), but it is a small group: 1,657 encounters and 236 readmissions over 10 years.
+- Ages 70+ readmitted at 11.1%–12.1% and account for 48% of readmissions, so they carry most of the cost.
 
-### Age Distribution
+### Prior Hospital Use and Medications
+- Patients with 2+ inpatient stays in the prior year readmitted at 21.4%, the strongest single signal in the data.
+- Patients on 15+ medications readmitted at 12.4%, compared with 7.5% for those on 1–4.
 
-- Patients aged 20–30 years had the highest readmission rate (14.2%), even higher than elderly groups. However, patients aged 70+ contributed the largest share of overall readmission costs because of higher encounter volumes and longer lengths of stay.
-- Younger adults may have poorer adherence to disease management, less stable access to care, or psychosocial barriers (e.g., employment conflicts, insurance churn). Older adults, while slightly less likely to be readmitted on a percentage basis, still exert the largest absolute financial burden.
+### Comorbidities
+- Patients with 2+ comorbidity groups (circulatory, respiratory, renal) readmitted at 11.8%, slightly above the 11.2% average.
 
-<img width="1632" height="480" alt="Financial Impact Overview" src="https://github.com/user-attachments/assets/2fc1465c-22b4-4f29-ac3c-ae6b504bf161" />
+### Payer
+- Medicare 11.7%, Medicaid 11.8%, self-pay 10.2%, commercial/other 9.7%. Payer is missing for 40% of encounters (11.5%), so payer comparisons should be read with care.
 
-  
-### Payer Group
+## Business Case
 
-- Medicaid (13.8%) and Self-Pay (14.3%) populations demonstrated higher readmission rates compared to Medicare (~11%) and Commercial (~10%).
-- These differences highlight systemic inequities. Medicaid and Self-Pay patients are more likely to lack consistent primary care, face medication affordability issues, and have less robust social support. These social determinants directly increase the likelihood of unplanned returns.
-- These payer groups represent not only clinical risk but also contractual financial exposure for Riverbend under risk-based arrangements.
+Three priority cohorts, made mutually exclusive so no readmission is counted twice:
 
-### Comorbidities & Clinical Risk
+- **A.** Age 70+ with no A1C test
+- **B.** 2+ comorbidity groups (not in A)
+- **C.** Age 20–29 (not in A or B)
 
-- Patients with 2 or more comorbidities (cardiovascular, respiratory, renal) had readmission rates exceeding 15%, the highest among any subgroup. Cardiovascular conditions were especially predictive of readmission risk.
-- Comorbidities compound the difficulty of post-discharge management, as patients face multiple overlapping care needs (e.g., heart failure and diabetes). Without active care coordination, they are likely to destabilize quickly.
-- These patients represent high-yield targets for complex care management programs, particularly those that integrate cardiology and endocrinology care.
+**Assumptions:** $15,000 per readmission; the program prevents 25% of each cohort's readmissions (15% in the low case); program cost $250 per enrolled discharge (care transitions call, pharmacist medication review and 7-day follow-up); annual figures are 10-year totals divided by 10.
 
-### Medication Management
+| Cohort | Discharges a year | Readmissions a year | Prevented (25%) | Gross savings | Program cost | Net | ROI | Break-even cost per discharge |
+|---|---|---|---|---|---|---|---|---|
+| A. Age 70+, no A1C | 3,995 | 479 | 120 | $1.79M | $1.00M | $0.80M | 80% | $449 |
+| B. 2+ comorbidity groups | 1,083 | 122 | 30 | $0.46M | $0.27M | $0.19M | 69% | $422 |
+| C. Age 20–29 | 160 | 23 | 6 | $0.09M | $0.04M | $0.05M | 114% | $534 |
+| **Total** | **5,238** | **623** | **156** | **$2.34M** | **$1.31M** | **$1.03M** | **79%** | **$446** |
 
-- Patients with insulin changes or multi-drug adjustments showed elevated readmission rates. The transition period immediately after medication modifications is particularly risky, with poor follow-up leading to adverse events or poor glycemic control.
-- These findings underscore a common challenge: the discharge process often introduces new medications or dosing regimens without adequate patient education or follow-up safeguards.
-
+At a 15% reduction, the three cohorts save $1.40M a year, net $0.09M (about 7% ROI). ROI is net return: (savings − cost) ÷ cost.
 
 ## Recommendations
 
-### Data & Testing Gaps
-- Standardize A1C testing at admission for all diabetic patients, embedding it in ED and inpatient order sets.
-- Treat “Not Tested” status as a high-risk flag in reporting dashboards, prompting care management follow-up.
-- Monitor and report A1C test completion rates by service line to identify workflow breakdowns.
+### A1C Testing
+- Standardize A1C testing at admission for all diabetic patients, built into ED and inpatient order sets.
+- Flag "not tested" as a risk marker in reporting dashboards and track completion by service line.
 
-### Emergency Admission Pathways
-- Create ED diabetes order bundles (A1C + glucose, referrals, discharge checklist).
-- Require care management referral for all diabetic patients discharged from the ED.
-- Pilot an ED-to-clinic transition program where high-risk patients are routed to outpatient follow-up within 7 days.
+### Emergency Admissions
+- Create ED diabetes order bundles (A1C, glucose, referrals, discharge checklist).
+- Route high-risk patients to outpatient follow-up within 7 days of discharge.
 
-### Population-Specific Interventions
-- Young Adults (20–30): Launch diabetes education and digital engagement programs (texts/app nudges) to improve adherence.
-- Older Adults (>70): Expand home health, telehealth monitoring, and multidisciplinary discharge planning.
-- Track readmission reduction separately by cohort to refine interventions.
+### Older Adults and Frequent Users
+- For patients 70+ and those with recent inpatient stays, expand home health, telehealth monitoring and multidisciplinary discharge planning.
 
-### Payer & Social Risk
-- Collaborate with Medicaid MCOs to co-fund intensive follow-up or case management.
-- Implement financial navigation services for Self-Pay patients (e.g., medication affordability support, social services referrals).
-- Prioritize Medicaid and Self-Pay in targeted intervention programs, as their elevated risk drives avoidable utilization.
+### Medication Transitions
+- Require pharmacist review before discharge when insulin or several medications change, with a 7-day follow-up.
 
-### Comorbidity & Clinical Complexity
-- Build a comorbidity flag system (e.g., cardiovascular, respiratory, renal) into care dashboards.
-- Enroll high-burden patients into complex care management programs integrating endocrinology, cardiology, and nephrology.
-- Use readmission risk stratification models to proactively identify and follow up with these patients.
+### Measurement
+- Track readmissions separately for each cohort to confirm the program's effect before scaling.
 
-### Medication Transition Safety
-- Require pharmacist review before discharge when insulin or multiple medication changes occur.
-- Establish a 7-day follow-up protocol (telehealth or clinic visit) for all patients with regimen changes.
-- Add medication-change alerts to the EHR to ensure care continuity across providers.
+## Data
 
-## Clarifying Questions, Assumptions, and Caveats
+- **Source:** UCI Machine Learning Repository, [Diabetes 130-US Hospitals for Years 1999–2008](https://archive.ics.uci.edu/dataset/296/diabetes+130-us+hospitals+for+years+1999-2008) (Strack et al., 2014), CC BY 4.0. File `diabetic_data.csv`: 101,766 encounters, 71,518 patients.
+- The data covers 10 years and 130 hospitals and has no dates, so totals are 10-year totals and annual figures assume an even spread.
+- Encounters are counted, not patients. Excluding discharges to death or hospice moves the rate from 11.2% to 11.4%.
+
+## Definitions
+
+- **30-day readmission:** `readmitted = '<30'`.
+- **No A1C test:** `A1Cresult = 'None'`.
+- **Emergency admission:** `admission_type_id = 1`.
+- **Comorbidity groups:** ICD-9 codes in any of `diag_1`–`diag_3`: circulatory (390–459, 785), respiratory (460–519, 786), renal (580–589).
+
+## How to Run
+
+1. Download `diabetic_data.csv` from the UCI page above and save it as `data/diabetic_data.csv`.
+2. `pip install -r requirements.txt`
+3. `python3 scripts/run_analysis.py`
+
+`sql/readmission_analysis.sql` holds every query; the script loads the CSV into SQLite, runs them and writes the results to `outputs/` (one CSV per query, `business_case.csv` and `metrics.json`). Assumptions sit at the top of the script.
+
+## Revision Note (December 2026)
+
+An earlier version of this analysis overstated several figures. All numbers are now recomputed from the data:
+
+| Figure | Earlier version | Recomputed |
+|---|---|---|
+| Readmission cost | >$170M a year | $170M over 10 years (~$17M a year) |
+| No-A1C share of readmissions | over 75% | 85% |
+| 2+ comorbidities rate | over 15% | 11.8% |
+| Medicaid / self-pay rate | 13.8% / 14.3% | 11.8% / 10.2% |
+| Preventable readmissions | 1,800–2,500 a year | ~156 a year (3 cohorts, 25% reduction) |
+| Savings | $25–40M | $2.3M a year |
+
+## Caveats
+
+- Public, de-identified data from 1999–2008; results describe that data, not a real health system today.
+- Cost per readmission, reduction rates and program cost are planning assumptions.

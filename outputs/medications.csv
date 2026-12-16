@@ -1,0 +1,5 @@
+segment,encounters,readmissions,readmit_rate_pct
+1-4 meds,3049,229,7.51
+5-9 meds,17466,1582,9.06
+10-14 meds,28938,3064,10.59
+15+ meds,52313,6482,12.39

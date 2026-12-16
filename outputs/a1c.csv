@@ -1,0 +1,5 @@
+segment,encounters,pct_of_encounters,readmissions,readmit_rate_pct,pct_of_readmissions
+Not tested,84748,83.3,9681,11.42,85.2
+High (>8%),8216,8.1,811,9.87,7.1
+Normal (<7%),4990,4.9,482,9.66,4.2
+Elevated (7-8%),3812,3.7,383,10.05,3.4

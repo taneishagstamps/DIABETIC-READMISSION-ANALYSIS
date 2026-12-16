@@ -1,0 +1,5 @@
+segment,encounters,readmissions,readmit_rate_pct,pct_of_readmissions
+Emergency,53990,6221,11.52,54.8
+Elective,18869,1961,10.39,17.3
+Urgent,18480,2066,11.18,18.2
+Other/unknown,10427,1109,10.64,9.8

@@ -1,0 +1,6 @@
+segment,encounters,readmissions,readmit_rate_pct
+Missing,40256,4627,11.49
+Medicare,32439,3810,11.75
+Commercial/other,20532,1994,9.71
+Self-pay,5007,510,10.19
+Medicaid,3532,416,11.78

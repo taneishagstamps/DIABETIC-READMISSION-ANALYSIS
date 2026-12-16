@@ -1,0 +1,5 @@
+cohort,encounters,readmissions,readmit_rate_pct
+Age 70+ no A1C (all),39950,4786,11.98
+2+ comorbidity groups (all),19748,2337,11.83
+Age 20-29 (all),1657,236,14.24
+Age 20-29 with elevated A1C (>7%),364,34,9.34

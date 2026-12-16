@@ -1,0 +1,41 @@
+{
+  "encounters": 101766,
+  "patients": 71518,
+  "readmissions_30d": 11357,
+  "readmit_rate_pct": 11.16,
+  "eligible_rate_pct_excl_death_hospice": 11.39,
+  "total_cost_10yr": 170355000,
+  "cost_per_year": 17035500.0,
+  "no_a1c_pct_of_encounters": 83.3,
+  "no_a1c_rate_pct": 11.42,
+  "no_a1c_pct_of_readmissions": 85.2,
+  "a1c_tested_rate_pct": 9.85,
+  "emergency_rate_pct": 11.52,
+  "emergency_pct_of_readmissions": 54.8,
+  "age_20_30_rate_pct": 14.24,
+  "age_20_30_encounters": 1657,
+  "age_20_30_readmissions": 236,
+  "comorbid_2plus_rate_pct": 11.83,
+  "business_case_base": {
+    "encounters_per_year": 5238.1,
+    "prevented_per_year": 155.8,
+    "gross_savings": 2337375.0,
+    "program_cost": 1309525.0,
+    "net_savings": 1027850.0,
+    "roi_pct": 78.5,
+    "breakeven_cost_per_discharge": 446.2
+  },
+  "business_case_low": {
+    "prevented_per_year": 93.5,
+    "gross_savings": 1402425.0,
+    "net_savings": 92900.0,
+    "roi_pct": 7.1
+  },
+  "assumptions": {
+    "years_in_data": 10,
+    "cost_per_readmission": 15000,
+    "reduction_low": 0.15,
+    "reduction_base": 0.25,
+    "program_cost_per_discharge": 250
+  }
+}
